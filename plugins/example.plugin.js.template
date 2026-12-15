@@ -1,0 +1,42 @@
+'use strict';
+// Drop-in plugin template for AI Usage Island.
+// Copy this file to %USERPROFILE%\.ai-usage-island\plugins\<your-plugin>.js
+// and restart (or click "重载插件" in the island settings).
+
+module.exports = {
+  id: 'custom-agent',
+  name: 'Custom Agent',
+  shortName: 'CST',
+  accent: '#a855f7',
+  enabledByDefault: true,
+
+  /**
+   * @param {{ fetch: typeof fetch, config: object }} ctx
+   */
+  async fetch(ctx) {
+    // Example: query a local CLI or HTTP endpoint using ctx.fetch (respects Windows system proxy)
+    // const res = await ctx.fetch('https://example.com/usage', { headers: { Authorization: 'Bearer ...' } });
+    // const data = await res.json();
+
+    return {
+      ok: true,
+      plan: 'Pro',
+      source: 'plugin',
+      credits: null, // optional numeric balance
+      windows: [
+        {
+          id: 'session',
+          title: '5 小时',
+          usedPercent: 35,
+          resetsAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+        },
+        {
+          id: 'weekly',
+          title: '每周',
+          usedPercent: 18,
+          resetsAt: new Date(Date.now() + 4 * 24 * 3600 * 1000).toISOString(),
+        },
+      ],
+    };
+  },
+};

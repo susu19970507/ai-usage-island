@@ -1,0 +1,17 @@
+{
+  "name": "ai-usage-island",
+  "version": "0.1.0",
+  "description": "Dynamic-island style usage monitor for Codex, Antigravity, and custom AI agent plugins",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.7.0"
+  },
+  "dependencies": {
+    "koffi": "^3.5.0"
+  }
+}

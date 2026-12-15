@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';" />
+  <title>配置 Gemini 用量凭证</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d0f15;
+      color: #f3f5fa;
+      font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      height: 100vh;
+    }
+    h1 { font-size: 16px; font-weight: 650; display: flex; align-items: center; gap: 8px; }
+    .badge {
+      font-size: 10px;
+      padding: 2px 7px;
+      border-radius: 99px;
+      background: rgba(139, 92, 246, 0.22);
+      border: 1px solid rgba(139, 92, 246, 0.45);
+      color: #c4b5fd;
+    }
+    .note {
+      font-size: 12px;
+      line-height: 1.55;
+      color: rgba(235, 240, 252, 0.7);
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+    .note ol { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+    .note code {
+      background: rgba(255, 255, 255, 0.09);
+      padding: 1px 5px;
+      border-radius: 5px;
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      color: #e0e7ff;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    textarea {
+      flex: 1;
+      width: 100%;
+      resize: none;
+      background: rgba(0, 0, 0, 0.38);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      color: #f3f5fa;
+      padding: 10px 12px;
+      font-family: Consolas, monospace;
+      font-size: 11.5px;
+      line-height: 1.45;
+      outline: none;
+    }
+    textarea:focus { border-color: rgba(139, 92, 246, 0.7); }
+    button {
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.07);
+      color: #f3f5fa;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 7px 13px;
+      border-radius: 9px;
+      cursor: pointer;
+      transition: background 140ms ease;
+    }
+    button:hover { background: rgba(255, 255, 255, 0.14); }
+    button:disabled { opacity: 0.5; cursor: wait; }
+    button.primary {
+      background: rgba(139, 92, 246, 0.28);
+      border-color: rgba(139, 92, 246, 0.55);
+      color: #ede9fe;
+      font-weight: 600;
+    }
+    button.primary:hover { background: rgba(139, 92, 246, 0.4); }
+    button.danger {
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.35);
+      background: rgba(239, 68, 68, 0.12);
+    }
+    .status {
+      font-size: 12px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      display: none;
+      line-height: 1.45;
+    }
+    .status.show { display: block; }
+    .status.ok {
+      background: rgba(34, 197, 94, 0.14);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+      color: #86efac;
+    }
+    .status.err {
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+    .footer-tip {
+      font-size: 11px;
+      color: rgba(235, 240, 252, 0.45);
+    }
+  </style>
+</head>
+<body>
+  <h1>配置 Gemini 用量凭证 <span class="badge">本地存储</span></h1>
+
+  <div class="note">
+    <div>Google 会拦截 Electron 内嵌登录页，只需从你已登录的 Chrome / Edge 复制一次请求即可（自动识别 cURL / PowerShell / 请求头 / Cookie）：</div>
+    <ol>
+      <li>点击下方按钮在默认浏览器打开 <code>gemini.google.com/usage</code></li>
+      <li>按 <code>F12</code> 打开开发者工具 → 切到 <code>Network（网络）</code> → 按 <code>F5</code> 刷新页面</li>
+      <li>右键任意一条 <code>gemini.google.com</code> 请求（如 <code>usage</code> 或 <code>executeQuery</code>）→ <code>复制</code> → <code>复制为 cURL</code>（bash / cmd / PowerShell 均可）</li>
+      <li>回到这里点击 <strong>「从剪贴板粘贴并验证」</strong></li>
+    </ol>
+  </div>
+
+  <div class="row">
+    <button class="primary" id="btn-open">1. 打开 gemini.google.com/usage</button>
+    <button class="primary" id="btn-paste">2. 从剪贴板粘贴并验证</button>
+  </div>
+
+  <textarea id="input" placeholder="或者直接把复制的 cURL / PowerShell / Cookie 请求头 Ctrl+V 粘贴到这里…"></textarea>
+
+  <div class="status" id="status"></div>
+
+  <div class="row" style="justify-content: space-between;">
+    <button class="danger" id="btn-clear">清除已保存凭证</button>
+    <div class="row">
+      <button id="btn-close">关闭</button>
+      <button class="primary" id="btn-save">保存并测试</button>
+    </div>
+  </div>
+
+  <div class="footer-tip">凭证仅保存在本机 %USERPROFILE%\.ai-usage-island\gemini-cookie.txt，仅用于请求 gemini.google.com。</div>
+
+  <script>
+    const inputEl = document.getElementById('input');
+    const statusEl = document.getElementById('status');
+    const btnOpen = document.getElementById('btn-open');
+    const btnPaste = document.getElementById('btn-paste');
+    const btnSave = document.getElementById('btn-save');
+    const btnClear = document.getElementById('btn-clear');
+    const btnClose = document.getElementById('btn-close');
+
+    function setStatus(kind, msg) {
+      statusEl.className = 'status show ' + kind;
+      statusEl.textContent = msg;
+    }
+
+    async function submitText(raw) {
+      if (!raw || !raw.trim()) {
+        setStatus('err', '内容为空：请先在浏览器中复制 cURL 或 Cookie 请求头。');
+        return;
+      }
+      btnPaste.disabled = true;
+      btnSave.disabled = true;
+      setStatus('ok', '正在验证 Gemini 凭证…');
+      try {
+        const res = await window.islandAPI.saveGeminiCookie(raw);
+        if (res.ok) {
+          const summary = (res.windows || []).map((w) => `${w.title} ${Math.round(w.usedPercent)}%`).join(' · ');
+          setStatus('ok', `✓ 连接成功！${res.plan ? `[${res.plan}] ` : ''}${summary}（灵动岛已同步）`);
+          inputEl.value = '';
+        } else {
+          setStatus('err', res.error || '验证失败，请确认在已登录的 gemini.google.com/usage 页面复制。');
+        }
+      } catch (err) {
+        setStatus('err', err.message || '验证出错');
+      } finally {
+        btnPaste.disabled = false;
+        btnSave.disabled = false;
+      }
+    }
+
+    btnOpen.addEventListener('click', () => {
+      window.islandAPI.openExternal('https://gemini.google.com/usage');
+    });
+
+    btnPaste.addEventListener('click', async () => {
+      const clip = await window.islandAPI.readClipboardText();
+      inputEl.value = clip || '';
+      await submitText(clip);
+    });
+
+    btnSave.addEventListener('click', () => submitText(inputEl.value));
+
+    btnClear.addEventListener('click', async () => {
+      await window.islandAPI.clearGeminiCookie();
+      inputEl.value = '';
+      setStatus('ok', '已清除本机保存的 Gemini 凭证。');
+    });
+
+    btnClose.addEventListener('click', () => window.close());
+  </script>
+</body>
+</html>
