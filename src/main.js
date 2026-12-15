@@ -204,7 +204,7 @@ function setIslandMode(nextMode) {
   } else if (nextMode === 'expanded') {
     expandGraceUntil = Date.now() + 360;
     const winW = currentWindowWidth();
-    const cardW = config.layout?.columns === 2 ? 656 : 396;
+    const cardW = config.layout?.columns === 2 ? 664 : 404;
     islandRect = {
       x: Math.round((winW - cardW) / 2),
       y: 6,

@@ -60,6 +60,7 @@ const btnSave = document.getElementById('btn-save');
 const accountListEl = document.getElementById('account-list');
 
 // Layout controls
+const layTheme = document.getElementById('lay-theme');
 const layColumns = document.getElementById('lay-columns');
 const layDensity = document.getElementById('lay-density');
 const layPosition = document.getElementById('lay-position');
@@ -76,6 +77,7 @@ const cfgAutostart = document.getElementById('cfg-autostart');
 const cfgInterval = document.getElementById('cfg-interval');
 
 let dragAccountId = null;
+const { hexToRgb, renderIconHtml, SVGS } = window.IslandIcons;
 
 function esc(s) {
   return String(s ?? '')
@@ -136,10 +138,12 @@ function renderCatalog() {
           ? 'API Key'
           : '本地自动';
       const metricTag = p.metricType === 'balance' ? '余额/积分' : p.metricType === 'hybrid' ? '额度+余额' : '周期额度';
+      const pRgb = hexToRgb(p.accent);
+      const iconHtml = renderIconHtml(p.id, p.shortName, p.accent, 'badge-sm');
       return `
-        <button type="button" class="cat-card ${state.selectedProviderId === p.id ? 'selected' : ''}" data-provider="${esc(p.id)}">
+        <button type="button" class="cat-card ${state.selectedProviderId === p.id ? 'selected' : ''}" data-provider="${esc(p.id)}" style="--p-rgb:${pRgb}">
           <div class="cat-card-top">
-            <span class="badge-sm" style="background:${esc(p.accent)}">${esc(p.shortName)}</span>
+            ${iconHtml}
             <span class="cat-card-name">${esc(p.name)}</span>
           </div>
           <div class="cat-card-desc">${esc(p.description || '')}</div>
@@ -200,8 +204,10 @@ function openFormForProvider(providerId, existingAccount = null) {
   formEl.classList.remove('hidden');
   btnCancelEdit.classList.toggle('hidden', !existingAccount);
 
-  formBadge.style.background = provider.accent;
-  formBadge.textContent = provider.shortName;
+  const pRgb = hexToRgb(provider.accent);
+  formBadge.style.background = `linear-gradient(145deg, rgba(${pRgb}, 0.95), rgba(${pRgb}, 0.65))`;
+  formBadge.style.boxShadow = `0 2px 10px rgba(${pRgb}, 0.35), inset 0 1px 0 rgba(255,255,255,0.28)`;
+  formBadge.innerHTML = SVGS[provider.id] || esc(provider.shortName);
   formTitle.textContent = existingAccount ? `编辑 ${existingAccount.name}` : `添加 ${provider.name}`;
   formDesc.textContent = provider.description || '';
 
@@ -291,10 +297,11 @@ function renderAccountList() {
   accountListEl.innerHTML = state.providers
     .map((acc, idx) => {
       const st = summarizeAccountState(acc);
+      const iconHtml = renderIconHtml(acc.providerId, acc.shortName, acc.accent, 'badge-sm');
       return `
         <div class="acct-row" draggable="true" data-id="${esc(acc.id)}">
           <span class="drag-handle" title="拖拽调整顺序">⋮⋮</span>
-          <span class="badge-sm" style="background:${esc(acc.accent)}">${esc(acc.shortName)}</span>
+          ${iconHtml}
           <div class="acct-info">
             <div class="acct-name-line">
               <span class="acct-name">${esc(acc.name)}</span>
@@ -319,6 +326,7 @@ function renderAccountList() {
 
 function renderLayoutPanel() {
   const lay = state.config.layout || {};
+  layTheme.querySelectorAll('.theme-swatch').forEach((b) => b.classList.toggle('active', b.dataset.theme === (lay.theme || 'obsidian')));
   layColumns.querySelectorAll('.seg-pill').forEach((b) => b.classList.toggle('active', Number(b.dataset.val) === (lay.columns || 1)));
   layDensity.querySelectorAll('.seg-pill').forEach((b) => b.classList.toggle('active', b.dataset.val === (lay.density || 'normal')));
   layPosition.querySelectorAll('.seg-pill').forEach((b) => b.classList.toggle('active', b.dataset.val === (lay.position || 'center')));
@@ -511,6 +519,10 @@ function patchLayout(patch) {
   window.islandAPI.updateConfig({ layout: { ...(state.config.layout || {}), ...patch } });
 }
 
+layTheme.addEventListener('click', (e) => {
+  const b = e.target.closest('.theme-swatch');
+  if (b) patchLayout({ theme: b.dataset.theme });
+});
 layColumns.addEventListener('click', (e) => {
   const b = e.target.closest('.seg-pill');
   if (b) patchLayout({ columns: Number(b.dataset.val) });

@@ -48,6 +48,7 @@ let state = {
     autoStart: false,
     displayPercentMode: 'used',
     layout: {
+      theme: 'obsidian',
       columns: 1,
       density: 'normal',
       position: 'center',
@@ -67,6 +68,14 @@ let dragCardId = null;
 const autoRefreshedResets = new Set();
 
 const { formatLiveCountdown, formatRelativeTime } = window.IslandCountdown;
+const { hexToRgb, renderIconHtml, renderMiniRing } = window.IslandIcons;
+
+function ringColorForTone(tone, accent) {
+  if (tone === 'danger') return '#f43f5e';
+  if (tone === 'warn') return '#f59e0b';
+  if (tone === 'ok') return '#34d399';
+  return accent || '#64748b';
+}
 
 function toneForUsed(usedPercent) {
   if (typeof usedPercent !== 'number' || !Number.isFinite(usedPercent)) return 'muted';
@@ -213,17 +222,22 @@ function renderCompact() {
     let tone = 'muted';
     let text = p.loading ? '…' : '--';
 
+    let indicator;
     if (maxUsed !== null) {
       tone = toneForUsed(maxUsed);
       text = formatCompactPercent(maxUsed);
+      indicator = renderMiniRing(maxUsed, ringColorForTone(tone, p.accent));
     } else if (balShort) {
       tone = 'balance';
       text = balShort;
+      indicator = `<span class="dot" style="background:${escapeHtml(p.accent || '#34d399')};box-shadow:0 0 6px ${escapeHtml(p.accent || '#34d399')}"></span>`;
+    } else {
+      indicator = `<span class="dot" style="background:${escapeHtml(p.accent || '#64748b')}"></span>`;
     }
 
     parts.push(`
       <span class="compact-chip">
-        <span class="dot" style="background:${escapeHtml(p.accent || '#38bdf8')}"></span>
+        ${indicator}
         <span class="compact-name">${escapeHtml(p.shortName || p.name)}</span>
         <span class="compact-val tone-${tone}">${escapeHtml(text)}</span>
       </span>
@@ -292,8 +306,9 @@ function renderCard(p) {
         const resetHtml = cd
           ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}"><span class="tick-dot"></span><span class="cd-text">${escapeHtml(cd.text)}</span></span>`
           : (staticSub ? `<span class="win-reset">${escapeHtml(staticSub)}</span>` : '');
+        const exhausted = w.usedPercent >= 99.5;
         return `
-          <div class="win-row">
+          <div class="win-row ${exhausted ? 'is-exhausted' : ''}">
             <div class="win-meta">
               <span class="win-label">${escapeHtml(w.title)}</span>
               <span class="win-right">
@@ -337,11 +352,14 @@ function renderCard(p) {
     `;
   }
 
+  const pRgb = hexToRgb(p.accent);
+  const iconHtml = renderIconHtml(p.providerId, p.shortName || p.name.slice(0, 3), p.accent, 'provider-badge');
+
   return `
-    <article class="card" draggable="true" data-account="${escapeHtml(p.id)}">
+    <article class="card" draggable="true" data-account="${escapeHtml(p.id)}" style="--p-rgb:${pRgb}">
       <div class="card-head">
         <div class="card-title-group">
-          <span class="provider-badge" style="background:${escapeHtml(p.accent || '#6366f1')}">${escapeHtml(p.shortName || p.name.slice(0, 3))}</span>
+          ${iconHtml}
           <span class="provider-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
           ${tags.join('')}
         </div>
@@ -429,12 +447,13 @@ function renderAll() {
   const anyLoading = state.providers.some((p) => p.enabled && p.loading);
   const tone = overallTone();
   const lay = state.config.layout || {};
+  const theme = ['obsidian', 'aurora', 'graphite', 'porcelain'].includes(lay.theme) ? lay.theme : 'obsidian';
   const cols = lay.columns === 2 ? 2 : 1;
   const density = ['normal', 'compact', 'minimal'].includes(lay.density) ? lay.density : 'normal';
   const alpha = Math.max(0.85, Math.min(1, (lay.opacity ?? 96) / 100));
 
   document.documentElement.style.setProperty('--bg-alpha', String(alpha));
-  islandEl.className = `state-${state.mode} tone-${tone} cols-${cols} density-${density}${anyLoading ? ' is-loading' : ''}`;
+  islandEl.className = `state-${state.mode} tone-${tone} theme-${theme} cols-${cols} density-${density}${anyLoading ? ' is-loading' : ''}`;
 
   btnRefresh.classList.toggle('spinning', anyLoading);
   btnAutohide.classList.toggle('active', Boolean(state.config.autoHide));

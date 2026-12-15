@@ -16,6 +16,7 @@ const CACHE_FILE = path.join(DATA_DIR, 'cache.json');
 const LEGACY_GEMINI_COOKIE = path.join(DATA_DIR, 'gemini-cookie.txt');
 
 const DEFAULT_LAYOUT = {
+  theme: 'obsidian',       // 'obsidian' | 'aurora' | 'graphite' | 'porcelain'
   columns: 1,              // 1 | 2
   density: 'normal',       // 'normal' | 'compact' | 'minimal'
   position: 'center',      // 'left' | 'center' | 'right'
@@ -61,6 +62,7 @@ function writeJsonAtomic(filePath, value) {
 
 function normalizeLayout(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
+  const theme = ['obsidian', 'aurora', 'graphite', 'porcelain'].includes(src.theme) ? src.theme : DEFAULT_LAYOUT.theme;
   const columns = Number(src.columns) === 2 ? 2 : 1;
   const density = ['normal', 'compact', 'minimal'].includes(src.density) ? src.density : DEFAULT_LAYOUT.density;
   const position = ['left', 'center', 'right'].includes(src.position) ? src.position : DEFAULT_LAYOUT.position;
@@ -71,6 +73,7 @@ function normalizeLayout(raw) {
     ? Math.max(1, Math.min(6, Math.round(Number(src.compactMaxItems))))
     : DEFAULT_LAYOUT.compactMaxItems;
   return {
+    theme,
     columns,
     density,
     position,

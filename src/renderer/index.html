@@ -9,7 +9,7 @@
 </head>
 <body>
   <div id="stage">
-    <div id="island" class="state-hidden tone-idle cols-1 density-normal" role="region" aria-label="AI 用量灵动岛">
+    <div id="island" class="state-hidden tone-idle theme-obsidian cols-1 density-normal" role="region" aria-label="AI 用量灵动岛">
       <!-- Hidden top-edge bar -->
       <div class="view-hidden">
         <span class="notch-line"></span>
@@ -28,43 +28,45 @@
           </div>
           <div class="actions">
             <button class="icon-btn accent-btn" id="btn-add-account" title="添加国内外 AI 账号 (+)">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
                 <path d="M8 3.2v9.6M3.2 8h9.6" />
               </svg>
             </button>
-            <button class="icon-btn" id="btn-layout-studio" title="自定义排版（列数 / 密度 / 位置）">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2.2" y="2.5" width="4.8" height="11" rx="1.1" />
-                <rect x="9" y="2.5" width="4.8" height="4.8" rx="1.1" />
-                <rect x="9" y="9.3" width="4.8" height="4.2" rx="1.1" />
-              </svg>
-            </button>
-            <button class="icon-btn" id="btn-mode-pct" title="切换显示：已用 / 剩余">用</button>
-            <button class="icon-btn" id="btn-refresh" title="立即刷新全部">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
-                <path d="M13.5 2.8v2.6h-2.6" />
-              </svg>
-            </button>
-            <button class="icon-btn" id="btn-autohide" title="切换自动隐藏 / 常驻胶囊">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M2.5 4h11" />
-                <path d="M5 8.5l3-3 3 3" />
-                <path d="M8 5.5v6.5" />
-              </svg>
-            </button>
-            <button class="icon-btn" id="btn-pin" title="固定展开">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M5.5 2.5h5l-.8 4 2.3 2v1.3H4V8.5l2.3-2-.8-4z" />
-                <path d="M8 9.8v3.7" />
-              </svg>
-            </button>
-            <button class="icon-btn" id="btn-settings" title="快捷设置">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="8" cy="8" r="2.2" />
-                <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" />
-              </svg>
-            </button>
+            <div class="action-cluster">
+              <button class="icon-btn" id="btn-layout-studio" title="外观主题与自定义排版">
+                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.2" y="2.5" width="4.8" height="11" rx="1.1" />
+                  <rect x="9" y="2.5" width="4.8" height="4.8" rx="1.1" />
+                  <rect x="9" y="9.3" width="4.8" height="4.2" rx="1.1" />
+                </svg>
+              </button>
+              <button class="icon-btn" id="btn-mode-pct" title="切换显示：已用 / 剩余">用</button>
+              <button class="icon-btn" id="btn-refresh" title="立即刷新全部">
+                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+                  <path d="M13.5 2.8v2.6h-2.6" />
+                </svg>
+              </button>
+              <button class="icon-btn" id="btn-autohide" title="切换自动隐藏 / 常驻胶囊">
+                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2.5 4h11" />
+                  <path d="M5 8.5l3-3 3 3" />
+                  <path d="M8 5.5v6.5" />
+                </svg>
+              </button>
+              <button class="icon-btn" id="btn-pin" title="固定展开">
+                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M5.5 2.5h5l-.8 4 2.3 2v1.3H4V8.5l2.3-2-.8-4z" />
+                  <path d="M8 9.8v3.7" />
+                </svg>
+              </button>
+              <button class="icon-btn" id="btn-settings" title="快捷设置">
+                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="8" cy="8" r="2.2" />
+                  <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" />
+                </svg>
+              </button>
+            </div>
           </div>
         </header>
 
@@ -125,6 +127,7 @@
       </div>
     </div>
   </div>
+  <script src="./icons.js"></script>
   <script src="./countdown.js"></script>
   <script src="./renderer.js"></script>
 </body>
