@@ -1,110 +1,101 @@
 'use strict';
-// Local encrypted secret storage for user-entered API keys, tokens, and cookies.
-// Uses Electron's safeStorage (Windows DPAPI user-bound encryption) whenever running
-// in Electron, with owner-only JSON fallback for headless/test environments.
 
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const os = require('node:os');
+const path = require('node:path');
+const { StorageError, isRecord, readJson, writeJson } = require('./json-file');
 
-const DATA_DIR = path.join(os.homedir(), '.ai-usage-island');
-const SECRETS_FILE = path.join(DATA_DIR, 'secrets.json');
+const SECRETS_FILE = path.join(os.homedir(), '.ai-usage-island', 'secrets.json');
 
-function getSafeStorage() {
-  try {
-    const electron = require('electron');
-    if (electron && electron.safeStorage && electron.safeStorage.isEncryptionAvailable()) {
-      return electron.safeStorage;
+function systemStorage() {
+  if (!process.versions.electron) return null;
+  return require('electron').safeStorage;
+}
+
+function validMap(value) {
+  return isRecord(value) && Object.values(value).every(entry =>
+    isRecord(entry) && ['dpapi', 'plain'].includes(entry.enc) &&
+    typeof entry.data === 'string' && entry.data.length > 0);
+}
+
+function createSecretStore(getStorage = systemStorage) {
+  function storage() {
+    try {
+      const backend = getStorage();
+      if (backend?.isEncryptionAvailable()) return backend;
+    } catch { /* Native initialization failures must never trigger a plaintext fallback. */ }
+    throw new StorageError('系统加密不可用，已暂停读写凭据。请检查 Windows 登录环境后重试。');
+  }
+
+  function decode(entry) {
+    const backend = storage();
+    try {
+      const bytes = Buffer.from(entry.data, 'base64');
+      // The old Base64 format is accepted only to upgrade existing records.
+      const json = entry.enc === 'plain' ? bytes.toString('utf8') : backend.decryptString(bytes);
+      const payload = JSON.parse(json);
+      if (!isRecord(payload) || typeof payload.secret !== 'string') throw new Error();
+      return payload;
+    } catch {
+      throw new StorageError('凭据无法解密。请检查 Windows 用户或恢复原凭据文件。');
     }
-  } catch {
-    // Running outside Electron (e.g., node --test).
   }
-  return null;
-}
 
-function readRawMap(filePath = SECRETS_FILE) {
-  try {
-    if (!fs.existsSync(filePath)) return {};
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeRawMap(map, filePath = SECRETS_FILE) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, filePath);
-}
-
-function encryptPayload(obj) {
-  const json = JSON.stringify(obj);
-  const ss = getSafeStorage();
-  if (ss) {
-    return { v: 1, enc: 'dpapi', data: ss.encryptString(json).toString('base64') };
-  }
-  return { v: 1, enc: 'plain', data: Buffer.from(json, 'utf8').toString('base64') };
-}
-
-function decryptPayload(entry) {
-  if (!entry || typeof entry !== 'object' || typeof entry.data !== 'string') return null;
-  try {
-    if (entry.enc === 'dpapi') {
-      const ss = getSafeStorage();
-      if (!ss) return null;
-      const text = ss.decryptString(Buffer.from(entry.data, 'base64'));
-      return JSON.parse(text);
+  function encode(payload) {
+    const backend = storage();
+    try {
+      const json = JSON.stringify(payload);
+      const bytes = backend.encryptString(json);
+      if (backend.decryptString(bytes) !== json) throw new Error();
+      return { v: 1, enc: 'dpapi', data: bytes.toString('base64') };
+    } catch {
+      throw new StorageError('凭据加密校验失败，原文件已保留。');
     }
-    if (entry.enc === 'plain') {
-      const text = Buffer.from(entry.data, 'base64').toString('utf8');
-      return JSON.parse(text);
+  }
+
+  function readMap(file) {
+    return readJson(file, validMap) ?? {};
+  }
+
+  function upgradeSecrets(file = SECRETS_FILE) {
+    const map = readMap(file);
+    let changed = false;
+    for (const [id, entry] of Object.entries(map)) {
+      if (entry.enc === 'plain') {
+        map[id] = encode(decode(entry));
+        changed = true;
+      }
     }
-  } catch {
-    return null;
+    if (changed) writeJson(file, map, validMap);
   }
-  return null;
-}
 
-function getSecret(accountId, filePath = SECRETS_FILE) {
-  if (!accountId) return null;
-  const map = readRawMap(filePath);
-  return decryptPayload(map[accountId]);
-}
-
-function setSecret(accountId, payload, filePath = SECRETS_FILE) {
-  if (!accountId) return;
-  const map = readRawMap(filePath);
-  if (!payload || (!payload.secret && !payload.userAgent)) {
-    delete map[accountId];
-  } else {
-    map[accountId] = encryptPayload({
-      secret: payload.secret || '',
-      userAgent: payload.userAgent || '',
-    });
+  function getSecret(id, file = SECRETS_FILE) {
+    const map = readMap(file);
+    if (!id || !Object.hasOwn(map, id)) return null;
+    if (map[id].enc === 'plain') {
+      upgradeSecrets(file);
+      return decode(readMap(file)[id]);
+    }
+    return decode(map[id]);
   }
-  writeRawMap(map, filePath);
-}
 
-function deleteSecret(accountId, filePath = SECRETS_FILE) {
-  if (!accountId) return;
-  const map = readRawMap(filePath);
-  if (Object.prototype.hasOwnProperty.call(map, accountId)) {
-    delete map[accountId];
-    writeRawMap(map, filePath);
+  function deleteSecret(id, file = SECRETS_FILE) {
+    const map = readMap(file);
+    if (id && Object.hasOwn(map, id)) {
+      delete map[id];
+      writeJson(file, map, validMap);
+    }
   }
+
+  function setSecret(id, payload, file = SECRETS_FILE) {
+    if (!id) return;
+    if (!payload?.secret && !payload?.userAgent) return deleteSecret(id, file);
+    const map = readMap(file);
+    const entry = encode({ secret: payload.secret || '', userAgent: payload.userAgent || '' });
+    writeJson(file, { ...map, [id]: entry }, validMap);
+  }
+
+  return { getSecret, setSecret, deleteSecret, upgradeSecrets,
+    hasSecret: (id, file) => Boolean(getSecret(id, file)?.secret?.trim()) };
 }
 
-function hasSecret(accountId, filePath = SECRETS_FILE) {
-  const s = getSecret(accountId, filePath);
-  return Boolean(s && s.secret && String(s.secret).trim());
-}
-
-module.exports = {
-  SECRETS_FILE,
-  getSecret,
-  setSecret,
-  deleteSecret,
-  hasSecret,
-};
+module.exports = { SECRETS_FILE, createSecretStore, ...createSecretStore() };

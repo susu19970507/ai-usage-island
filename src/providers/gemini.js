@@ -1,12 +1,6 @@
 'use strict';
 // Google Gemini app usage provider (https://gemini.google.com/usage).
-// Supports per-account encrypted cookies (via ctx.secret) with fallback to legacy
-// ~/.ai-usage-island/gemini-cookie.txt for seamless v0.1 -> v0.2 migration.
-
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
+// Legacy file migration is handled once by store.js, never during a fetch.
 const {
   sanitizeCookie,
   extractCookieHeader,
@@ -22,8 +16,6 @@ const QUERY_VARIABLES = JSON.stringify({
   includeUsageLimits: true,
 });
 const PERMISSION_CODES = new Set([7, 16]);
-const MANUAL_COOKIE_FILE = path.join(os.homedir(), '.ai-usage-island', 'gemini-cookie.txt');
-
 function asObj(val) {
   return val !== null && typeof val === 'object' && !Array.isArray(val) ? val : {};
 }
@@ -147,33 +139,6 @@ function hasGoogleAuthCookie(cookieHeader) {
   return /(?:^|;\s*)(?:SID|__Secure-1PSID|__Secure-3PSID)=[^;\s]+/.test(String(cookieHeader || ''));
 }
 
-function readManualCookie(filePath = MANUAL_COOKIE_FILE) {
-  try {
-    if (!fs.existsSync(filePath)) return null;
-    return sanitizeCookie(fs.readFileSync(filePath, 'utf8').trim());
-  } catch {
-    return null;
-  }
-}
-
-function saveManualCookie(rawInput, filePath = MANUAL_COOKIE_FILE) {
-  const cookie = extractCookieHeader(rawInput);
-  if (!cookie) return null;
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, cookie, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, filePath);
-  return cookie;
-}
-
-function clearManualCookie(filePath = MANUAL_COOKIE_FILE) {
-  try {
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  } catch {
-    // Ignore.
-  }
-}
-
 function buildQueryUrl(prefix) {
   return (
     `https://${DOMAIN}${prefix}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery` +
@@ -195,8 +160,6 @@ async function fetchGemini(ctx = {}) {
     rawCookie = ctx.cookieOverride;
   } else if (ctx.secret?.secret) {
     rawCookie = ctx.secret.secret;
-  } else if (!ctx.account || ctx.account.id === 'gemini-default') {
-    rawCookie = readManualCookie();
   }
 
   const cookie = sanitizeCookie(rawCookie);
@@ -320,9 +283,5 @@ module.exports = {
   extractCookieHeader,
   hasGoogleAuthCookie,
   diagnoseExtractionFailure,
-  readManualCookie,
-  saveManualCookie,
-  clearManualCookie,
   USAGE_PAGE_URL,
-  MANUAL_COOKIE_FILE,
 };

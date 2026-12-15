@@ -78,7 +78,6 @@ function parseCodexResponse(data) {
 
   return {
     plan: (data?.account && data.account.plan_type) || data?.plan_type || null,
-    email: (data?.account && data.account.email) || null,
     credits,
     windows,
   };

@@ -216,13 +216,14 @@ function parseQuotaSummaryGroups(groups) {
             bucketId: bucketId || bName,
             displayName: bName || bucketId,
             remainingFraction: readRemainingFraction(b),
+            remainingAmount: Number.isFinite(b.remainingAmount) && b.remainingAmount >= 0 ? b.remainingAmount : null,
             resetTime: parseIsoDate(b.resetTime ?? b.reset_time),
             resetDescription: b.description || null,
             disabled: Boolean(b.disabled),
             window: b.window || null,
           };
         })
-        .filter((b) => !b.disabled && b.remainingFraction !== null);
+        .filter((b) => !b.disabled && (b.remainingFraction !== null || b.remainingAmount !== null));
 
       return {
         title: shortGroupTitle(displayName),
@@ -239,12 +240,14 @@ function parseQuotaSummaryGroups(groups) {
       .sort((a, b) => a.cadence.rank - b.cadence.rank);
 
     for (const { bucket, cadence } of withCadence) {
-      const clampedFrac = Math.max(0, Math.min(1, bucket.remainingFraction));
-      const usedPercent = Math.round((1 - clampedFrac) * 1000) / 10;
+      // An absolute count without a denominator does not imply a percentage.
+      const usage = bucket.remainingFraction === null
+        ? { remainingAmount: bucket.remainingAmount }
+        : { usedPercent: Math.round((1 - Math.max(0, Math.min(1, bucket.remainingFraction))) * 1000) / 10 };
       windows.push({
         id: `agy-${bucket.bucketId}`,
         title: `${g.title} · ${cadence.title}`,
-        usedPercent,
+        ...usage,
         resetsAt: bucket.resetTime,
         resetDescription: bucket.resetDescription,
         windowMinutes: cadence.minutes,
@@ -312,13 +315,16 @@ function parseStatusLineSnapshot(rawJson) {
   for (const [id, entry] of Object.entries(quota)) {
     if (!entry || typeof entry !== 'object') continue;
     const frac = entry.fraction ?? entry.remainingFraction ?? entry.remaining_fraction;
-    if (typeof frac !== 'number' || !Number.isFinite(frac) || frac < 0 || frac > 1) continue;
+    const amount = entry.amount ?? entry.remainingAmount ?? entry.remaining_amount;
+    const hasFraction = Number.isFinite(frac) && frac >= 0 && frac <= 1;
+    if (!hasFraction && !(Number.isFinite(amount) && amount >= 0)) continue;
     const groupName = inferGroupForStatusLineId(id);
     if (!grouped.has(groupName)) grouped.set(groupName, []);
     grouped.get(groupName).push({
       bucketId: id,
       displayName: id,
-      remainingFraction: frac,
+      remainingFraction: hasFraction ? frac : null,
+      remainingAmount: amount,
       resetTime: parseIsoDate(entry.reset ?? entry.resetTime ?? entry.reset_time),
       disabled: false,
     });
@@ -331,6 +337,23 @@ function parseStatusLineSnapshot(rawJson) {
   return {
     windows,
     capturedAt: parseIsoDate(obj.capturedAt || obj.captured_at),
+  };
+}
+
+function statusLineUsage(snapshot, intervalSec = 180, now = Date.now()) {
+  const captured = Date.parse(snapshot.capturedAt);
+  const ageLimit = Math.max(30, Number(intervalSec) || 180) * 1000;
+  const expired = snapshot.windows.some(w => w.resetsAt && Date.parse(w.resetsAt) <= now);
+  const validTime = Number.isFinite(captured) && captured <= now;
+  const stale = !validTime || now - captured >= ageLimit || expired;
+  return {
+    ok: true,
+    source: 'statusline',
+    plan: 'StatusLine',
+    capturedAt: validTime ? snapshot.capturedAt : null,
+    stale,
+    staleReason: stale ? '本地快照已过期或缺少有效采集时间' : null,
+    windows: snapshot.windows,
   };
 }
 
@@ -432,14 +455,7 @@ async function fetchAntigravity(ctx = {}) {
   // Fallback to official `agy` statusLine local snapshot if configured.
   const statusLine = readStatusLineFallback();
   if (statusLine) {
-    return {
-      ...base,
-      ok: true,
-      source: 'statusline',
-      plan: 'StatusLine',
-      capturedAt: statusLine.capturedAt,
-      windows: statusLine.windows,
-    };
+    return { ...base, ...statusLineUsage(statusLine, ctx.config?.refreshIntervalSec) };
   }
 
   if (cliFailure) {
@@ -478,6 +494,7 @@ module.exports = {
   fetchAntigravity,
   parseAgyUsageJson,
   parseStatusLineSnapshot,
+  statusLineUsage,
   parseVersion,
   isVersionAtLeast,
   locateAgyBinary,

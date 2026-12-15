@@ -68,7 +68,7 @@ let dragCardId = null;
 const autoRefreshedResets = new Set();
 let cardKey = '';
 
-const { formatLiveCountdown, formatRelativeTime } = window.IslandCountdown;
+const { formatLiveCountdown, formatRelativeTime, findNearestReset } = window.IslandCountdown;
 const { hexToRgb, renderIconHtml, renderMiniRing, glyph } = window.IslandIcons;
 
 function toneForUsed(usedPercent) {
@@ -102,25 +102,6 @@ function overallTone() {
   return toneForUsed(max);
 }
 
-function findNearestReset(providers) {
-  let best = null;
-  const now = Date.now();
-  for (const p of providers) {
-    if (!p.enabled || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
-    for (const w of p.snapshot.windows) {
-      if (!w.resetsAt) continue;
-      // Prefer active or exhausted windows (>0% used), or fallback to any upcoming reset
-      const ts = new Date(w.resetsAt).getTime();
-      if (!Number.isFinite(ts) || ts <= now - 15_000) continue;
-      const priority = w.usedPercent >= 85 ? 0 : w.usedPercent > 0 ? 1 : 2;
-      if (!best || priority < best.priority || (priority === best.priority && ts < best.ts)) {
-        best = { ts, iso: w.resetsAt, accountId: p.id, priority };
-      }
-    }
-  }
-  return best;
-}
-
 function tickLiveCountdowns() {
   const now = Date.now();
   // Use account data even when a window is omitted by the minimal layout.
@@ -137,6 +118,7 @@ function tickLiveCountdowns() {
     if (due) window.islandAPI.refreshProvider(p.id);
   }
 
+  let advanceClock = false;
   document.querySelectorAll('[data-resets-at]').forEach((el) => {
     const iso = el.dataset.resetsAt;
     if (!iso) return;
@@ -144,6 +126,7 @@ function tickLiveCountdowns() {
     if (!info) return;
 
     const isCompact = el.dataset.countdownStyle === 'compact';
+    if (isCompact && info.expired) advanceClock = true;
     const textEl = el.querySelector('.cd-text') || el;
     const nextText = isCompact ? info.shortText : info.text;
     if (textEl.textContent !== nextText) textEl.textContent = nextText;
@@ -151,6 +134,8 @@ function tickLiveCountdowns() {
     el.classList.toggle('soon', info.soon && !info.expired);
     el.classList.toggle('expired', info.expired);
   });
+
+  if (advanceClock) renderCompact();
 
   if (state.mode === 'expanded' && footerUpdatedEl.dataset.updatedAt) {
     const rel = formatRelativeTime(footerUpdatedEl.dataset.updatedAt, now);
@@ -225,6 +210,10 @@ function renderCompact() {
       tone = toneForUsed(maxUsed);
       text = formatCompactPercent(maxUsed);
       indicator = renderMiniRing(displayPercent(maxUsed), 'currentColor');
+    } else if (p.snapshot?.ok && Number.isFinite(p.snapshot.windows?.[0]?.remainingAmount)) {
+      tone = 'balance';
+      text = '余 ' + p.snapshot.windows[0].remainingAmount;
+      indicator = glyph('wallet');
     } else if (balShort) {
       tone = 'balance';
       text = balShort;
@@ -307,10 +296,12 @@ function renderCard(p) {
         const tone = toneForUsed(w.usedPercent);
         const cd = w.resetsAt ? formatLiveCountdown(w.resetsAt) : null;
         const staticSub = !cd ? (w.subtitle || w.resetDescription || '') : '';
-        const barWidth = Math.max(0, Math.min(100, displayPercent(w.usedPercent)));
+        const amountOnly = !Number.isFinite(w.usedPercent) && Number.isFinite(w.remainingAmount);
+        const barWidth = amountOnly ? 0 : Math.max(0, Math.min(100, displayPercent(w.usedPercent)));
         const resetHtml = cd
           ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}">${glyph('clock')}<span class="cd-text">${escapeHtml(cd.text)}</span></span>`
           : (staticSub ? `<span class="win-reset">${escapeHtml(staticSub)}</span>` : '');
+        const label = amountOnly ? '剩余 ' + w.remainingAmount : formatPercent(w.usedPercent);
         const exhausted = w.usedPercent >= 99.5;
         return `
           <div class="win-row ${exhausted ? 'is-exhausted' : ''}">
@@ -318,20 +309,22 @@ function renderCard(p) {
               <span class="win-label" title="${escapeHtml(w.title)}">${escapeHtml(w.title)}</span>
               <span class="win-right">
                 ${resetHtml}
-                <span class="win-pct tone-${tone}">${escapeHtml(formatPercent(w.usedPercent))}</span>
+                <span class="win-pct tone-${tone}">${escapeHtml(label)}</span>
               </span>
             </div>
-            <div class="bar-track">
+            ${amountOnly ? '' : `<div class="bar-track">
               <div class="bar-fill tone-${tone}" style="width:${barWidth}%"></div>
-            </div>
+            </div>`}
           </div>
         `;
       });
       blocks.push(`<div class="windows">${rows.join('')}</div>`);
     }
 
-    if (snap.stale && snap.staleReason) {
-      blocks.push(`<div class="stale-note">上次刷新失败（${escapeHtml(snap.staleReason)}），显示缓存</div>`);
+    if (snap.stale) {
+      const when = snap.source === 'statusline' && snap.capturedAt
+        ? ' · 采集于 ' + new Date(snap.capturedAt).toLocaleString() : '';
+      blocks.push(`<div class="stale-note">${escapeHtml((snap.staleReason || '正在显示缓存') + when)}</div>`);
     }
     bodyHtml = blocks.join('') || `<div class="callout-hint">已连接，暂无额度窗口</div>`;
   } else {
@@ -465,9 +458,10 @@ function renderSettings() {
     `)
     .join('');
 
-  if (Array.isArray(state.pluginErrors) && state.pluginErrors.length > 0) {
+  if (state.storageWarning || state.pluginErrors?.length) {
     pluginErrorsEl.classList.remove('hidden');
-    pluginErrorsEl.textContent = `插件加载失败：${state.pluginErrors.map((e) => `${e.file} (${e.message})`).join('；')}`;
+    const plugins = state.pluginErrors?.map(e => `${e.file} (${e.message})`).join('；');
+    pluginErrorsEl.textContent = [state.storageWarning, plugins && '插件加载失败 · ' + plugins].filter(Boolean).join(' ');
   } else {
     pluginErrorsEl.classList.add('hidden');
   }
@@ -495,6 +489,8 @@ function renderAll() {
   islandEl.className = `state-${state.mode} tone-${tone} theme-${theme} cols-${cols} density-${density}${anyLoading ? ' is-loading' : ''}`;
 
   document.getElementById('enabled-count').textContent = state.providers.filter(p => p.enabled).length;
+  btnSettings.title = state.storageWarning || '快捷设置';
+  btnSettings.classList.toggle('stale', Boolean(state.storageWarning));
   btnRefresh.classList.toggle('spinning', anyLoading);
   btnAutohide.classList.toggle('active', Boolean(state.config.autoHide));
   btnPin.classList.toggle('active', Boolean(state.config.pinned));
@@ -515,7 +511,7 @@ function renderAll() {
     .filter(Boolean)
     .sort()
     .pop();
-  const latestTs = latest || state.updatedAt || '';
+  const latestTs = latest || '';
   footerUpdatedEl.dataset.updatedAt = latestTs;
   footerUpdatedEl.textContent = formatRelativeTime(latestTs);
 
@@ -668,6 +664,7 @@ setInterval(tickLiveCountdowns, 1000);
 window.islandAPI.onUsageUpdate((payload) => {
   state.providers = payload.providers || [];
   state.pluginErrors = payload.pluginErrors || [];
+  state.storageWarning = payload.storageWarning;
   state.config = { ...state.config, ...(payload.config || {}) };
   state.updatedAt = payload.updatedAt || state.updatedAt;
   renderAll();

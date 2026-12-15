@@ -17,6 +17,8 @@ const path = require('path');
 const zlib = require('zlib');
 
 const {
+  DEFAULT_CONFIG,
+  checkAccountsFile,
   loadConfig,
   saveConfig,
   loadAccounts,
@@ -28,9 +30,10 @@ const {
   saveCache,
   DATA_DIR,
 } = require('./store');
-const { getSecret, setSecret, deleteSecret } = require('./secrets');
+const { StorageError } = require('./json-file');
+const { getSecret, setSecret } = require('./secrets');
 const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./providers/registry');
-const { extractRequestMeta, diagnoseExtractionFailure } = require('./providers/http-utils');
+const { resolveDraftCredentials, testConnection } = require('./account-test');
 const { createWindowsDetector } = require('./dnd');
 const { UsageScheduler } = require('./scheduler');
 
@@ -47,8 +50,63 @@ let statelessSession = null;
 let tray = null;
 let scheduler = null;
 
-let config = loadConfig();
-let registry = loadProviders(USER_PLUGINS_DIR);
+let config = DEFAULT_CONFIG;
+let registry;
+let windowReady = false;
+let configReadError;
+let accountsReadError;
+let cacheReadError;
+const storageWarnings = new Set();
+
+function warnStorage(error) {
+  if (!(error instanceof StorageError)) throw error;
+  storageWarnings.add(error.message);
+}
+
+// Storage failures must not surface as unhandled IPC rejections or tray exceptions.
+function storageHandler(handler) {
+  return async (...args) => {
+    try {
+      return await handler(...args);
+    } catch (error) {
+      warnStorage(error);
+      broadcastUpdate();
+      return { ok: false, error: error.message };
+    }
+  };
+}
+
+function persistCache(cache) {
+  if (cacheReadError) return;
+  try {
+    saveCache(cache);
+  } catch (error) {
+    warnStorage(error);
+    cacheReadError = error;
+  }
+}
+
+function persistAccounts(next, secretChange = null) {
+  if (accountsReadError) throw accountsReadError;
+  if (secretChange) {
+    // Do not remove an account until its credential can also be removed.
+    checkAccountsFile();
+    const { id, payload } = secretChange;
+    const previous = getSecret(id);
+    setSecret(id, payload);
+    try {
+      saveAccounts(next);
+    } catch (error) {
+      setSecret(id, previous);
+      throw error;
+    }
+  } else {
+    saveAccounts(next);
+  }
+  accounts = next;
+  scheduler.setProvidersAndAccounts(registry.providers, accounts, {}, secretChange ? [secretChange.id] : []);
+}
+
 let accounts = [];
 
 let islandMode = config.autoHide ? 'hidden' : 'compact';
@@ -232,7 +290,8 @@ function syncDndVisibility() {
     setClickThrough(true);
     if (islandMode !== idleMode()) setIslandMode(idleMode());
     if (mainWindow.isVisible()) mainWindow.hide();
-  } else if (!mainWindow.isVisible()) {
+  } else if (windowReady && !mainWindow.isVisible()) {
+    if (config.pinned) setIslandMode('expanded');
     positionWindow();
     mainWindow.showInactive();
     mainWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -411,81 +470,23 @@ function openAccountCenter(opts = {}) {
   centerWindow.loadFile(path.join(__dirname, 'renderer', 'accounts.html'));
 }
 
-// --- Account Validation & Secret Resolution ---
-function resolveDraftCredentials(provider, draft) {
-  const authMode = draft.authMode || provider.authModes[0]?.id || 'auto';
-  const modeMeta = provider.authModes.find((m) => m.id === authMode) || provider.authModes[0];
-  const rawInput = String(draft.secretInput || '').trim();
-
-  if (authMode === 'local' || authMode === 'auto') {
-    return { ok: true, secretObj: null, hasNewSecret: false };
-  }
-
-  if (!rawInput && draft.id) {
-    const existing = getSecret(draft.id);
-    if (existing && existing.secret) {
-      return { ok: true, secretObj: existing, hasNewSecret: false };
-    }
-  }
-
-  if (authMode === 'cookie') {
-    const meta = extractRequestMeta(rawInput);
-    if (!meta.cookie) {
-      return { ok: false, error: diagnoseExtractionFailure(rawInput) };
-    }
-    if (typeof modeMeta?.validateCookie === 'function' && !modeMeta.validateCookie(meta.cookie)) {
-      return { ok: false, error: modeMeta.missingCookieMsg || 'Cookie 中缺少必需的登录字段' };
-    }
-    return {
-      ok: true,
-      secretObj: { secret: meta.cookie, userAgent: meta.userAgent || '' },
-      hasNewSecret: true,
-    };
-  }
-
-  if (!rawInput) {
-    return { ok: false, error: '请填写 API Key / Token' };
-  }
-  return {
-    ok: true,
-    secretObj: { secret: rawInput, userAgent: '' },
-    hasNewSecret: true,
-  };
-}
-
-async function runAccountTest(draft) {
+function prepareDraft(draft) {
   const provider = registry.byId.get(draft.providerId);
-  if (!provider) return { ok: false, error: `未知服务类型：${draft.providerId}` };
-
-  const creds = resolveDraftCredentials(provider, draft);
-  if (!creds.ok) return { ok: false, error: creds.error };
-
-  const tempAccount = normalizeAccount({
-    id: draft.id || `test-${draft.providerId}`,
-    providerId: draft.providerId,
-    label: draft.label || provider.name,
-    region: draft.region || '',
-    authMode: draft.authMode || provider.authModes[0]?.id || 'auto',
-    baseUrl: draft.baseUrl || '',
-    localPath: draft.localPath || '',
-    enabled: true,
-    pinned: Boolean(draft.pinned),
-  });
-
-  try {
-    const res = await provider.fetch({
-      fetch: proxiedFetch,
-      config,
-      account: tempAccount,
-      secret: creds.secretObj,
-    });
-    if (!res.ok) {
-      return { ok: false, error: res.error || '验证未通过', hint: res.hint || '' };
-    }
-    return { ok: true, plan: res.plan, balance: res.balance, windows: res.windows, creds };
-  } catch (err) {
-    return { ok: false, error: err?.message || '请求失败' };
+  if (!provider) return { ok: false, error: '未知服务' };
+  if (draft.authMode && !provider.authModes.some(m => m.id === draft.authMode)) {
+    return { ok: false, error: '不支持此接入方式。' };
   }
+  if (draft.id) {
+    const current = accounts.find(account => account.id === draft.id);
+    if (!current || current.providerId !== provider.id) return { ok: false, error: '账号已变更，请重新选择。' };
+    const mode = draft.authMode || provider.authModes[0]?.id;
+    if (['cookie', 'api-key'].includes(mode) && !draft.secretInput?.trim() &&
+        (current.authMode !== mode || current.baseUrl !== (draft.baseUrl || '').trim())) {
+      return { ok: false, error: '更换接入方式或网关后，请重新填写凭据。' };
+    }
+  }
+  const creds = resolveDraftCredentials(provider, draft, getSecret);
+  return creds.ok ? { ok: true, provider, creds } : { ok: false, error: creds.error };
 }
 
 // --- Overall Tone, Tray & Broadcast ---
@@ -502,7 +503,8 @@ function computeToneAndTooltip(payload) {
       if (Array.isArray(snap.windows) && snap.windows.length > 0) {
         for (const w of snap.windows.slice(0, 2)) {
           if (w.usedPercent > maxUsed) maxUsed = w.usedPercent;
-          parts.push(`${w.title} ${Math.round(w.usedPercent)}%`);
+          const usage = Number.isFinite(w.usedPercent) ? Math.round(w.usedPercent) + '%' : '余 ' + w.remainingAmount;
+          parts.push(`${w.title} ${usage}`);
         }
       }
       lines.push(`${p.name}: ${parts.join(' · ') || '在线'}`);
@@ -585,7 +587,8 @@ function rebuildTrayMenu() {
     },
     { type: 'separator' },
     { label: '打开插件目录', click: () => shell.openPath(ensurePluginsDir()) },
-    { label: '重新加载插件', click: () => reloadAllPlugins() },
+    { label: '重新加载插件', click: storageHandler(reloadAllPlugins) },
+    ...Array.from(storageWarnings, label => ({ label, enabled: false })),
     { label: '打开配置目录', click: () => shell.openPath(DATA_DIR) },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
@@ -617,14 +620,22 @@ function applyConfigPatch(patch) {
   const prevCols = config.layout?.columns;
   const prevPos = config.layout?.position;
 
-  config = {
+  const next = {
     ...config,
     ...patch,
     layout: patch.layout
       ? normalizeLayout({ ...(config.layout || {}), ...patch.layout })
       : config.layout,
   };
-  saveConfig(config);
+  try {
+    if (configReadError) throw configReadError;
+    saveConfig(next);
+  } catch (error) {
+    warnStorage(error);
+    broadcastUpdate();
+    return;
+  }
+  config = next;
 
   if (config.autoStart !== prevAutoStart) applyAutoStart(config.autoStart);
 
@@ -653,6 +664,7 @@ function buildFullPayload(schedulerPayload) {
     catalog: registry.catalog,
     categories: registry.categories,
     pluginErrors: registry.errors,
+    storageWarning: [...storageWarnings].join(' '),
     mode: islandMode,
   };
 }
@@ -669,10 +681,11 @@ function broadcastUpdate(schedulerPayload) {
 }
 
 function reloadAllPlugins() {
-  registry = loadProviders(USER_PLUGINS_DIR);
-  accounts = loadAccounts({ config, customProviders: registry.providers });
-  scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
-  broadcastUpdate(scheduler.getPayload());
+  if (accountsReadError) throw accountsReadError;
+  const next = loadProviders(USER_PLUGINS_DIR);
+  accounts = loadAccounts({ config, customProviders: next.providers, onWarning: warnStorage });
+  registry = next;
+  scheduler.setProvidersAndAccounts(registry.providers, accounts);
   return { count: registry.providers.length, errors: registry.errors };
 }
 
@@ -681,6 +694,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: winW,
     height: WIN_HEIGHT,
+    show: false,
     frame: false,
     transparent: true,
     resizable: false,
@@ -717,18 +731,15 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.webContents.once('did-finish-load', () => {
+    windowReady = true;
     broadcastUpdate(scheduler.getPayload());
-    if (isDndActive()) {
-      syncDndVisibility();
-    } else if (config.pinned) {
-      setIslandMode('expanded');
-    } else {
-      peekIsland(4200);
-    }
+    syncDndVisibility();
+    if (!isDndActive() && !config.pinned) peekIsland(4200);
   });
 }
 
 function setupIpc() {
+  const handleStorage = (channel, handler) => ipcMain.handle(channel, storageHandler(handler));
   ipcMain.handle('island:get-state', (event) => {
     const payload = buildFullPayload(scheduler.getPayload());
     if (centerWindow && !centerWindow.isDestroyed() && event.sender === centerWindow.webContents && pendingCenterNav) {
@@ -749,24 +760,27 @@ function setupIpc() {
     return true;
   });
 
-  ipcMain.handle('island:test-account', (_e, draft) => runAccountTest(draft || {}));
+  handleStorage('island:test-account', (_e, draft = {}) => {
+    const prepared = prepareDraft(draft);
+    if (!prepared.ok) return prepared;
+    return testConnection(prepared.provider, draft, prepared.creds, { fetch: proxiedFetch, config });
+  });
 
-  ipcMain.handle('island:save-account', async (_e, draft = {}) => {
-    const provider = registry.byId.get(draft.providerId);
-    if (!provider) return { ok: false, error: `未知服务：${draft.providerId}` };
-
+  handleStorage('island:save-account', async (_e, draft = {}) => {
+    const prepared = prepareDraft(draft);
+    if (!prepared.ok) return prepared;
+    const { provider, creds } = prepared;
     const authMode = draft.authMode || provider.authModes[0]?.id || 'auto';
-    const creds = resolveDraftCredentials(provider, draft);
-    if (!creds.ok) return { ok: false, error: creds.error };
-
+    const original = draft.id && accounts.find(a => a.id === draft.id);
     let preview = null;
     if (authMode === 'api-key' || authMode === 'cookie') {
-      const check = await runAccountTest(draft);
+      const check = await testConnection(provider, draft, creds, { fetch: proxiedFetch, config });
       if (!check.ok) return { ok: false, error: check.error };
       preview = { plan: check.plan, balance: check.balance, windows: check.windows };
     }
 
-    const isEdit = Boolean(draft.id && accounts.some((a) => a.id === draft.id));
+    if (draft.id && !accounts.includes(original)) return { ok: false, error: '账号已变更，请重新选择。' };
+    const isEdit = Boolean(original);
     const accountId = isEdit ? draft.id : createAccountId(provider.id);
     const updatedAcc = normalizeAccount({
       id: accountId,
@@ -780,31 +794,23 @@ function setupIpc() {
       pinned: Boolean(draft.pinned),
     });
 
-    if (creds.hasNewSecret && creds.secretObj) {
-      setSecret(accountId, creds.secretObj);
-    }
-
-    if (isEdit) {
-      accounts = accounts.map((a) => (a.id === accountId ? { ...a, ...updatedAcc, enabled: a.enabled } : a));
-    } else {
-      accounts = [...accounts, updatedAcc];
-    }
-    saveAccounts(accounts);
-    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+    const next = isEdit
+      ? accounts.map(a => a.id === accountId ? { ...a, ...updatedAcc, enabled: a.enabled } : a)
+      : [...accounts, updatedAcc];
+    const replaceSecret = creds.hasNewSecret || (isEdit && original.authMode !== authMode);
+    persistAccounts(next, replaceSecret ? { id: accountId, payload: creds.secretObj } : null);
     await scheduler.refreshAccount(accountId, { manual: true });
-    peekIsland(5000);
+    if (accounts.some(a => a.id === accountId && a.enabled)) peekIsland(5000);
     return { ok: true, id: accountId, preview };
   });
 
-  ipcMain.handle('island:delete-account', (_e, accountId) => {
-    accounts = accounts.filter((a) => a.id !== accountId);
-    saveAccounts(accounts);
-    deleteSecret(accountId);
-    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+  handleStorage('island:delete-account', (_e, accountId) => {
+    if (!accounts.some(a => a.id === accountId)) return false;
+    persistAccounts(accounts.filter(a => a.id !== accountId), { id: accountId, payload: null });
     return true;
   });
 
-  ipcMain.handle('island:reorder-accounts', (_e, orderedIds) => {
+  handleStorage('island:reorder-accounts', (_e, orderedIds) => {
     if (!Array.isArray(orderedIds)) return false;
     const byId = new Map(accounts.map((a) => [a.id, a]));
     const next = [];
@@ -815,31 +821,26 @@ function setupIpc() {
       }
     }
     for (const rest of byId.values()) next.push(rest);
-    accounts = next;
-    saveAccounts(accounts);
-    // Switch out of category grouping automatically if user manually drags to reorder
-    if (config.layout?.groupByCategory) {
-      config = { ...config, layout: normalizeLayout({ ...config.layout, groupByCategory: false }) };
-      saveConfig(config);
-    }
-    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+    persistAccounts(next);
+    if (config.layout?.groupByCategory) applyConfigPatch({ layout: { groupByCategory: false } });
     return true;
   });
 
-  ipcMain.handle('island:update-account-meta', async (_e, accountId, patch = {}) => {
+  handleStorage('island:update-account-meta', async (_e, accountId, patch = {}) => {
+    // Connection changes must pass through the account form and credential check.
+    if (Object.keys(patch).some(key => !['label', 'pinned', 'enabled'].includes(key))) return false;
     let reEnabled = false;
-    accounts = accounts.map((a) => {
+    const next = accounts.map((a) => {
       if (a.id !== accountId) return a;
       if (patch.enabled === true && a.enabled === false) reEnabled = true;
       return normalizeAccount({ ...a, ...patch, id: a.id, providerId: a.providerId });
     });
-    saveAccounts(accounts);
-    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+    persistAccounts(next);
     if (reEnabled) await scheduler.refreshAccount(accountId, { manual: true });
     return true;
   });
 
-  ipcMain.handle('island:reload-plugins', () => reloadAllPlugins());
+  handleStorage('island:reload-plugins', () => reloadAllPlugins());
   ipcMain.handle('island:open-plugins-dir', () => shell.openPath(ensurePluginsDir()));
   ipcMain.handle('island:open-external', (_e, url) => {
     if (typeof url === 'string' && /^https:\/\//i.test(url)) return shell.openExternal(url);
@@ -893,8 +894,27 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    try {
+      config = loadConfig();
+    } catch (error) {
+      warnStorage(error);
+      configReadError = error;
+    }
+    islandMode = idleMode();
     registry = loadProviders(USER_PLUGINS_DIR);
-    accounts = loadAccounts({ config, customProviders: registry.providers });
+    try {
+      accounts = loadAccounts({ config, customProviders: registry.providers, onWarning: warnStorage });
+    } catch (error) {
+      warnStorage(error);
+      accountsReadError = error;
+    }
+    let cache = {};
+    try {
+      cache = loadCache();
+    } catch (error) {
+      warnStorage(error);
+      cacheReadError = error;
+    }
 
     scheduler = new UsageScheduler({
       providers: registry.providers,
@@ -902,12 +922,13 @@ if (!gotLock) {
       config,
       fetchFn: proxiedFetch,
       getSecret,
-      cache: loadCache(),
-      onSaveCache: saveCache,
+      cache,
+      onSaveCache: persistCache,
     });
 
     scheduler.on('update', broadcastUpdate);
     scheduler.on('alert', (alert) => {
+      if (isDndActive()) return;
       peekIsland(6000);
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('usage:alert', alert);

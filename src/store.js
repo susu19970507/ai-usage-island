@@ -7,13 +7,14 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { setSecret, hasSecret } = require('./secrets');
+const secrets = require('./secrets');
+const { readJson, writeJson, isRecord, StorageError } = require('./json-file');
+const { cacheSnapshot } = require('./usage-data');
 
 const DATA_DIR = path.join(os.homedir(), '.ai-usage-island');
 const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
 const CACHE_FILE = path.join(DATA_DIR, 'cache.json');
-const LEGACY_GEMINI_COOKIE = path.join(DATA_DIR, 'gemini-cookie.txt');
 
 const DEFAULT_LAYOUT = {
   theme: 'obsidian',       // 'obsidian' | 'aurora' | 'graphite' | 'porcelain'
@@ -40,24 +41,24 @@ const DEFAULT_CONFIG = {
   layout: { ...DEFAULT_LAYOUT },
 };
 
-function ensureDir(dir = DATA_DIR) {
-  fs.mkdirSync(dir, { recursive: true });
+function validConfig(value) {
+  return isRecord(value) && (value.layout === undefined || isRecord(value.layout)) &&
+    (value.enabledProviders === undefined || isRecord(value.enabledProviders));
 }
 
-function readJsonSafe(filePath, fallback) {
-  try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
-  }
+function validAccounts(value) {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set();
+  return value.every(account => {
+    if (!isRecord(account) || typeof account.providerId !== 'string' || !account.providerId.trim()) return false;
+    if (typeof account.id !== 'string' || !account.id.trim() || ids.has(account.id)) return false;
+    ids.add(account.id);
+    return true;
+  });
 }
 
-function writeJsonAtomic(filePath, value) {
-  ensureDir(path.dirname(filePath));
-  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmp, filePath);
+function checkAccountsFile(file = ACCOUNTS_FILE) {
+  return readJson(file, validAccounts);
 }
 
 function normalizeLayout(raw) {
@@ -86,7 +87,7 @@ function normalizeLayout(raw) {
 }
 
 function loadConfig(configFile = CONFIG_FILE) {
-  const saved = readJsonSafe(configFile, {});
+  const saved = readJson(configFile, validConfig) ?? {};
   const merged = {
     ...DEFAULT_CONFIG,
     ...(saved && typeof saved === 'object' ? saved : {}),
@@ -109,7 +110,7 @@ function saveConfig(config, configFile = CONFIG_FILE) {
     ...config,
     layout: normalizeLayout(config?.layout),
   };
-  writeJsonAtomic(configFile, normalized);
+  writeJson(configFile, normalized, validConfig);
 }
 
 function createAccountId(providerId) {
@@ -167,34 +168,47 @@ function defaultStarterAccounts(config) {
   ];
 }
 
+function migrateCredentials(accounts, legacyFile, secretsFile, secretStore) {
+  secretStore.upgradeSecrets(secretsFile);
+  if (!accounts.some(a => a.id === 'gemini-default' && a.providerId === 'gemini')) return;
+
+  let cookie;
+  try {
+    cookie = fs.readFileSync(legacyFile, 'utf8').trim();
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw new StorageError('无法读取旧版 Gemini 凭据，已保留原文件。');
+  }
+  if (!cookie) return;
+  const saved = secretStore.getSecret('gemini-default', secretsFile);
+  if (!saved) secretStore.setSecret('gemini-default', { secret: cookie }, secretsFile);
+  // Re-read from disk and verify before removing the legacy copy.
+  if (secretStore.getSecret('gemini-default', secretsFile)?.secret !== cookie) {
+    throw new StorageError('旧版 Gemini 凭据与加密副本不同，请核对 gemini-cookie.txt。');
+  }
+  try {
+    if (fs.readFileSync(legacyFile, 'utf8').trim() !== cookie) {
+      throw new StorageError('迁移过程中旧版凭据已变更，请核对 gemini-cookie.txt。');
+    }
+    fs.unlinkSync(legacyFile);
+  } catch (error) {
+    if (error instanceof StorageError) throw error;
+    throw new StorageError('加密迁移已完成，请手动清理旧版 gemini-cookie.txt。');
+  }
+}
+
 function loadAccounts({
   accountsFile = ACCOUNTS_FILE,
   config = loadConfig(),
   customProviders = [],
-  legacyCookieFile = LEGACY_GEMINI_COOKIE,
-  secretsFile,
+  legacyCookieFile = path.join(path.dirname(accountsFile), 'gemini-cookie.txt'),
+  secretsFile = path.join(path.dirname(accountsFile), 'secrets.json'),
+  secretStore = secrets,
+  onWarning,
 } = {}) {
-  let list = readJsonSafe(accountsFile, null);
-  let migrated = false;
-
-  if (!Array.isArray(list)) {
-    list = defaultStarterAccounts(config);
-    migrated = true;
-
-    // Migrate legacy gemini-cookie.txt into encrypted secret store seamlessly
-    try {
-      if (fs.existsSync(legacyCookieFile) && !hasSecret('gemini-default', secretsFile)) {
-        const rawCookie = fs.readFileSync(legacyCookieFile, 'utf8').trim();
-        if (rawCookie) {
-          setSecret('gemini-default', { secret: rawCookie }, secretsFile);
-        }
-      }
-    } catch {
-      // Non-fatal migration error; provider also keeps legacy file read fallback.
-    }
-  } else {
-    list = list.map(normalizeAccount).filter(Boolean);
-  }
+  const stored = checkAccountsFile(accountsFile);
+  const list = stored === undefined ? defaultStarterAccounts(config) : stored.map(normalizeAccount);
+  let migrated = stored === undefined;
 
   // Ensure any user drop-in custom plugins in ~/.ai-usage-island/plugins/*.js automatically appear once
   const existingProviderIds = new Set(list.map((a) => a.providerId));
@@ -213,27 +227,35 @@ function loadAccounts({
     }
   }
 
-  if (migrated) {
-    try {
-      saveAccounts(list, accountsFile);
-    } catch {
-      // Ignore write error in read-only test environments.
-    }
+  if (migrated) saveAccounts(list, accountsFile);
+  try {
+    migrateCredentials(list, legacyCookieFile, secretsFile, secretStore);
+  } catch (error) {
+    if (!onWarning || !(error instanceof StorageError)) throw error;
+    onWarning(error);
   }
 
   return list;
 }
 
 function saveAccounts(accounts, accountsFile = ACCOUNTS_FILE) {
-  const clean = (Array.isArray(accounts) ? accounts : []).map(normalizeAccount).filter(Boolean);
-  writeJsonAtomic(accountsFile, clean);
+  if (!validAccounts(accounts)) throw new StorageError('账号列表无效，已取消保存。');
+  writeJson(accountsFile, accounts.map(normalizeAccount), validAccounts);
+}
+
+function validCache(value) {
+  return isRecord(value) && Object.values(value).every(isRecord);
+}
+
+function cleanCache(cache) {
+  return Object.fromEntries(Object.entries(cache).map(([id, snapshot]) => [id, cacheSnapshot(snapshot)]));
 }
 
 function loadCache(cacheFile = CACHE_FILE) {
-  const saved = readJsonSafe(cacheFile, {});
-  if (!saved || typeof saved !== 'object') return {};
-  // Migrate legacy single-provider keys (`codex` -> `codex-default`) transparently
-  const out = { ...saved };
+  const saved = readJson(cacheFile, validCache) ?? {};
+  const out = cleanCache(saved);
+  // Remove obsolete personal fields even for accounts that no longer refresh.
+  if (JSON.stringify(saved) !== JSON.stringify(out)) writeJson(cacheFile, out, validCache);
   for (const legacyId of ['codex', 'gemini', 'antigravity']) {
     const newId = `${legacyId}-default`;
     if (out[legacyId] && !out[newId]) {
@@ -244,7 +266,7 @@ function loadCache(cacheFile = CACHE_FILE) {
 }
 
 function saveCache(cache, cacheFile = CACHE_FILE) {
-  writeJsonAtomic(cacheFile, cache);
+  writeJson(cacheFile, cleanCache(cache), validCache);
 }
 
 module.exports = {
@@ -260,6 +282,7 @@ module.exports = {
   createAccountId,
   normalizeAccount,
   loadAccounts,
+  checkAccountsFile,
   saveAccounts,
   loadCache,
   saveCache,

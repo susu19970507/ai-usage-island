@@ -183,6 +183,9 @@ function applyAuthModeFields(provider, authModeId) {
     fApiKey.placeholder = modeObj.placeholder || '粘贴 API Key / Token';
     btnOpenKeyPage.classList.toggle('hidden', !modeObj.dashboardUrl);
     btnOpenKeyPage.dataset.url = modeObj.dashboardUrl || '';
+    hintKeepSecret.textContent = provider.requiresBaseUrl
+      ? '留空可沿用已保存的密钥。更换网关地址后需重新填写。'
+      : '留空可沿用已保存的密钥。';
     hintKeepSecret.classList.toggle('hidden', !editing);
   }
 
@@ -276,7 +279,10 @@ function formatPreviewSummary(res) {
   if (res.plan) parts.push(`[${res.plan}]`);
   if (res.balance?.display) parts.push(res.balance.display);
   if (Array.isArray(res.windows) && res.windows.length > 0) {
-    parts.push(res.windows.map((w) => `${w.title} ${Math.round(w.usedPercent)}%`).join(' · '));
+    parts.push(res.windows.map(w => {
+      const metric = Number.isFinite(w.usedPercent) ? Math.round(w.usedPercent) + '%' : '剩余 ' + w.remainingAmount;
+      return w.title + ' ' + metric;
+    }).join(' · '));
   }
   return parts.join(' ') || '连接成功';
 }
@@ -469,6 +475,9 @@ function validateDraft(draft) {
   if (provider?.requiresBaseUrl && (!/^https?:\/\//i.test(draft.baseUrl) || !fBaseUrl.validity.valid)) {
     return invalid(fBaseUrl, '请填写完整的网关地址，例如 https://example.com');
   }
+  if (!draft.secretInput && keepSecret && provider.requiresBaseUrl && previous.baseUrl !== draft.baseUrl) {
+    return invalid(fApiKey, '更换网关地址后，请重新填写密钥。');
+  }
   if (!draft.secretInput && !keepSecret) {
     if (draft.authMode === 'api-key') return invalid(fApiKey, '请填写 API Key 或 Token。');
     if (draft.authMode === 'cookie') return invalid(fCookie, '请粘贴浏览器请求或 Cookie。');
@@ -514,7 +523,7 @@ async function submitDraft(save) {
       applyAuthModeFields(getProviderMeta(draft.providerId), draft.authMode);
       setTestBox('ok', result.preview ? '已保存 · ' + formatPreviewSummary(result.preview) : '已保存，刷新结果可在账号管理中查看。');
     } else {
-      setTestBox('ok', '验证通过 · ' + formatPreviewSummary(result));
+      setTestBox('ok', (result.stale ? '本地缓存 · ' : '验证通过 · ') + formatPreviewSummary(result));
     }
   } catch (err) {
     if (revision === formRevision) setTestBox('err', err.message || '操作失败，请重试。');
@@ -563,7 +572,8 @@ accountListEl.addEventListener('click', async (e) => {
     const id = btn.dataset.id;
     const account = state.providers.find(p => p.id === id);
     if (account && window.confirm(`删除账号「${account.name}」及其本机凭据？此操作无法撤销。`)) {
-      await window.islandAPI.deleteAccount(id);
+      const result = await window.islandAPI.deleteAccount(id);
+      if (result?.ok === false) return showToast(result.error);
       if (state.editingAccountId === id) openFormForProvider(account.providerId);
     }
   }
@@ -664,6 +674,7 @@ function showToast(message) {
 
 document.getElementById('btn-reload-plugins').addEventListener('click', async () => {
   const result = await window.islandAPI.reloadPlugins();
+  if (result?.ok === false) return showToast(result.error);
   showToast(result.errors?.length ? `${result.errors.length} 个插件加载失败` : '已重新加载插件');
 });
 
@@ -683,7 +694,14 @@ function handleNavigation(opts) {
   }
 }
 
+let lastWarning = '';
+function showStorageWarning(message) {
+  if (message && message !== lastWarning) showToast(message);
+  lastWarning = message || '';
+}
+
 window.islandAPI.onUsageUpdate((payload) => {
+  showStorageWarning(payload.storageWarning);
   if (Array.isArray(payload.providers)) state.providers = payload.providers;
   if (Array.isArray(payload.catalog)) state.catalog = payload.catalog;
   if (Array.isArray(payload.categories)) state.categories = payload.categories;
@@ -694,6 +712,7 @@ window.islandAPI.onUsageUpdate((payload) => {
 window.islandAPI.onCenterNavigate(handleNavigation);
 
 window.islandAPI.getInitialState().then((init) => {
+  showStorageWarning(init.storageWarning);
   state.providers = init.providers || [];
   state.catalog = init.catalog || [];
   state.categories = init.categories || [];

@@ -72,5 +72,18 @@
     return `${hours} 小时前更新`;
   }
 
-  return { formatLiveCountdown, formatRelativeTime };
+  function findNearestReset(providers, nowMs = Date.now()) {
+    let best = null;
+    for (const p of providers) {
+      if (!p.enabled || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
+      for (const w of p.snapshot.windows) {
+        const ts = Date.parse(w.resetsAt);
+        if (!Number.isFinite(ts) || ts <= nowMs || (best && best.ts <= ts)) continue;
+        best = { ts, iso: w.resetsAt, accountId: p.id };
+      }
+    }
+    return best;
+  }
+
+  return { formatLiveCountdown, formatRelativeTime, findNearestReset };
 });

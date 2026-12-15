@@ -3,6 +3,9 @@
 // encrypted secret injection, stale-snapshot preservation, and dynamic account CRUD/reordering.
 
 const EventEmitter = require('events');
+const { cacheSnapshot } = require('./usage-data');
+
+const CONNECTION_FIELDS = ['providerId', 'region', 'authMode', 'baseUrl', 'localPath'];
 
 const MAX_BACKOFF_MS = 30 * 60 * 1000;
 const ALERT_THRESHOLD = 85;
@@ -44,20 +47,26 @@ class UsageScheduler extends EventEmitter {
     }));
   }
 
-  _syncAccounts(accounts, initialCache = {}) {
+  _invalidate(id) {
+    this._clearTimer(id);
+    this.inFlight.delete(id);
+    this.states.delete(id);
+    for (const key of this.alertedKeys) {
+      if (key.startsWith(id + ':')) this.alertedKeys.delete(key);
+    }
+  }
+
+  _syncAccounts(accounts, initialCache = {}, changed = new Set()) {
     const nextIds = new Set(accounts.map((a) => a.id));
     for (const oldId of Array.from(this.states.keys())) {
       if (!nextIds.has(oldId)) {
-        this._clearTimer(oldId);
-        this.states.delete(oldId);
+        this._invalidate(oldId);
       }
     }
 
     this.accounts = accounts;
     for (const acc of accounts) {
       const provider = this.providersById.get(acc.providerId);
-      const existing = this.states.get(acc.id);
-      const cached = initialCache[acc.id];
       const baseMeta = {
         id: acc.id,
         accountId: acc.id,
@@ -77,10 +86,22 @@ class UsageScheduler extends EventEmitter {
         pinned: Boolean(acc.pinned),
       };
 
+      let existing = this.states.get(acc.id);
+      const connectionChanged = changed.has(acc.id) || (existing &&
+        CONNECTION_FIELDS.some(field => existing[field] !== baseMeta[field]));
+      if (connectionChanged) {
+        this._invalidate(acc.id);
+        existing = null;
+        changed.add(acc.id);
+      }
+      const cached = connectionChanged ? null : initialCache[acc.id];
       if (existing) {
+        if (!existing.enabled && baseMeta.enabled) changed.add(acc.id);
         Object.assign(existing, baseMeta);
         if (!existing.enabled) {
           this._clearTimer(acc.id);
+          this.inFlight.delete(acc.id);
+          existing.loading = false;
           existing.nextRefreshAt = null;
         }
       } else {
@@ -96,22 +117,23 @@ class UsageScheduler extends EventEmitter {
     }
   }
 
-  setProvidersAndAccounts(providers, accounts, cache = {}) {
-    this.providersById = new Map((providers || []).map((p) => [p.id, p]));
-    const prevLastGood = {};
-    for (const [id, st] of this.states.entries()) {
-      if (st.lastGood) prevLastGood[id] = st.lastGood;
+  setProvidersAndAccounts(providers, accounts, cache = {}, credentialsChanged = []) {
+    const nextProviders = new Map((providers || []).map(p => [p.id, p]));
+    const changed = new Set(credentialsChanged);
+    for (const acc of accounts) {
+      const old = this.providersById.get(acc.providerId);
+      if (old?.fetch !== nextProviders.get(acc.providerId)?.fetch) changed.add(acc.id);
     }
-    this._syncAccounts(accounts, { ...cache, ...prevLastGood });
+    this.providersById = nextProviders;
+    this._syncAccounts(accounts, cache, changed);
     this._persistCache();
     this.emitState();
-    if (this.started) {
-      for (const acc of this.accounts) {
-        const st = this.states.get(acc.id);
-        if (st && st.enabled && !this.timers.has(acc.id) && !this.inFlight.has(acc.id)) {
-          this._scheduleNext(acc.id, this.baseIntervalMs());
-        }
-      }
+    if (!this.started) return;
+    for (const acc of this.accounts) {
+      const st = this.states.get(acc.id);
+      if (!st?.enabled || this.inFlight.has(acc.id)) continue;
+      if (changed.has(acc.id)) this.refreshAccount(acc.id, { manual: true });
+      else if (!this.timers.has(acc.id)) this._scheduleNext(acc.id, this.baseIntervalMs());
     }
   }
 
@@ -224,12 +246,14 @@ class UsageScheduler extends EventEmitter {
     this._clearTimer(accountId);
     st.loading = true;
     if (manual) st.failures = 0;
-    this.emitState();
-
-    const promise = (async () => {
-      const nowIso = new Date().toISOString();
+    // Register first, then enter provider code. A synchronous throw must not
+    // leave a settled promise in the map. The promise also identifies this run.
+    const current = () => this.inFlight.get(accountId) === promise &&
+      this.states.get(accountId) === st && st.enabled;
+    const promise = Promise.resolve().then(async () => {
+      if (!current()) return;
       try {
-        const secret = this.getSecret(acc.id);
+        const secret = st.authMode === 'local' ? null : this.getSecret(acc.id);
         const result = await provider.fetch({
           ...this.extraCtx,
           fetch: this.fetchFn,
@@ -237,6 +261,8 @@ class UsageScheduler extends EventEmitter {
           account: acc,
           secret,
         });
+        if (!current()) return;
+        const checkedAt = new Date().toISOString();
         const normalized = {
           ...result,
           id: acc.id,
@@ -244,9 +270,10 @@ class UsageScheduler extends EventEmitter {
           name: st.name,
           shortName: result.shortName || st.shortName,
           accent: result.accent || st.accent,
-          updatedAt: nowIso,
-          stale: false,
-          staleReason: null,
+          checkedAt,
+          updatedAt: result.source === 'statusline' ? result.capturedAt || null : checkedAt,
+          stale: Boolean(result.stale),
+          staleReason: result.staleReason || null,
         };
 
         if (normalized.ok) {
@@ -254,7 +281,7 @@ class UsageScheduler extends EventEmitter {
           st.lastGood = normalized;
           st.snapshot = normalized;
           this._persistCache();
-          this._checkAlerts(normalized);
+          if (!normalized.stale) this._checkAlerts(normalized);
           this._scheduleNext(accountId, this.baseIntervalMs());
         } else {
           st.failures = 0;
@@ -262,6 +289,7 @@ class UsageScheduler extends EventEmitter {
           this._scheduleNext(accountId, this.baseIntervalMs());
         }
       } catch (err) {
+        if (!current()) return;
         st.failures += 1;
         const msg = err?.message || '刷新失败';
         if (st.lastGood) {
@@ -281,19 +309,21 @@ class UsageScheduler extends EventEmitter {
             kind: 'error',
             error: msg,
             hint: '网络异常或服务暂不可用，将自动退避重试',
-            updatedAt: nowIso,
+            updatedAt: new Date().toISOString(),
             stale: true,
           };
         }
         this._scheduleNext(accountId, this.backoffMs(st.failures));
       } finally {
-        st.loading = false;
-        this.inFlight.delete(accountId);
-        this.emitState();
+        if (current()) {
+          st.loading = false;
+          this.inFlight.delete(accountId);
+          this.emitState();
+        }
       }
-    })();
-
+    });
     this.inFlight.set(accountId, promise);
+    this.emitState();
     return promise;
   }
 
@@ -321,7 +351,7 @@ class UsageScheduler extends EventEmitter {
   _persistCache() {
     const out = {};
     for (const [id, st] of this.states.entries()) {
-      if (st.lastGood) out[id] = st.lastGood;
+      if (st.lastGood) out[id] = cacheSnapshot(st.lastGood);
     }
     try {
       this.onSaveCache(out);

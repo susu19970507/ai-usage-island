@@ -15,7 +15,8 @@ const dnd = require('../src/dnd');
 const intl = require('../src/providers/international');
 const dom = require('../src/providers/domestic');
 const httpUtils = require('../src/providers/http-utils');
-const secrets = require('../src/secrets');
+const { createSecretStore } = require('../src/secrets');
+const { testVault } = require('./fixtures');
 const store = require('../src/store');
 const countdown = require('../src/renderer/countdown');
 
@@ -486,12 +487,14 @@ describe('Domestic & international provider parsers', () => {
 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-island-v2-'));
     try {
+      const vault = testVault();
+      const secrets = createSecretStore(() => vault);
       const sf = path.join(tmp, 'secrets.json');
       const af = path.join(tmp, 'accounts.json');
       const lf = path.join(tmp, 'gemini-cookie.txt');
       fs.writeFileSync(lf, 'SID=legacy1; __Secure-1PSID=legacy2', 'utf8');
 
-      const accs = store.loadAccounts({ accountsFile: af, legacyCookieFile: lf, secretsFile: sf, config: store.DEFAULT_CONFIG });
+      const accs = store.loadAccounts({ accountsFile: af, legacyCookieFile: lf, secretsFile: sf, secretStore: secrets, config: store.DEFAULT_CONFIG });
       assert.equal(accs.length, 3);
       assert.equal(secrets.getSecret('gemini-default', sf).secret, 'SID=legacy1; __Secure-1PSID=legacy2');
 
