@@ -16,59 +16,27 @@
       </div>
 
       <!-- Compact always-visible Dynamic Island pill -->
-      <div class="view-compact" id="compact-bar"></div>
+      <div class="view-compact" id="compact-bar" title="展开用量概览"></div>
 
       <!-- Expanded Dynamic Island card -->
       <div class="view-expanded">
         <header class="island-header">
           <div class="brand">
-            <span class="status-orb" id="status-orb"></span>
-            <span class="brand-title">AI 用量灵动岛</span>
-            <span class="alert-pill hidden" id="alert-pill"></span>
+            <span class="status-orb" id="status-orb" data-icon="pulse"></span>
+            <span class="brand-title">用量概览</span>
+            <span id="enabled-count"></span>
           </div>
           <div class="actions">
-            <button class="icon-btn accent-btn" id="btn-add-account" title="添加国内外 AI 账号 (+)">
-              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-                <path d="M8 3.2v9.6M3.2 8h9.6" />
-              </svg>
-            </button>
-            <div class="action-cluster">
-              <button class="icon-btn" id="btn-layout-studio" title="外观主题与自定义排版">
-                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2.2" y="2.5" width="4.8" height="11" rx="1.1" />
-                  <rect x="9" y="2.5" width="4.8" height="4.8" rx="1.1" />
-                  <rect x="9" y="9.3" width="4.8" height="4.2" rx="1.1" />
-                </svg>
-              </button>
-              <button class="icon-btn" id="btn-mode-pct" title="切换显示：已用 / 剩余">用</button>
-              <button class="icon-btn" id="btn-refresh" title="立即刷新全部">
-                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
-                  <path d="M13.5 2.8v2.6h-2.6" />
-                </svg>
-              </button>
-              <button class="icon-btn" id="btn-autohide" title="切换自动隐藏 / 常驻胶囊">
-                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M2.5 4h11" />
-                  <path d="M5 8.5l3-3 3 3" />
-                  <path d="M8 5.5v6.5" />
-                </svg>
-              </button>
-              <button class="icon-btn" id="btn-pin" title="固定展开">
-                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M5.5 2.5h5l-.8 4 2.3 2v1.3H4V8.5l2.3-2-.8-4z" />
-                  <path d="M8 9.8v3.7" />
-                </svg>
-              </button>
-              <button class="icon-btn" id="btn-settings" title="快捷设置">
-                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="8" cy="8" r="2.2" />
-                  <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" />
-                </svg>
-              </button>
-            </div>
+            <button class="icon-btn" id="btn-mode-pct" title="切换已用与剩余">已用</button>
+            <button class="icon-btn" id="btn-refresh" title="刷新全部" data-icon="refresh"></button>
+            <button class="icon-btn" id="btn-pin" title="固定展开" data-icon="pin"></button>
+            <button class="icon-btn" id="btn-autohide" title="自动隐藏" data-icon="hide"></button>
+            <button class="icon-btn" id="btn-layout-studio" title="主题与排版" data-icon="layout"></button>
+            <button class="icon-btn" id="btn-settings" title="快捷设置" data-icon="settings" aria-controls="settings-drawer"></button>
+            <button class="icon-btn accent-btn" id="btn-add-account" title="添加账号" data-icon="plus"></button>
           </div>
         </header>
+        <div class="alert-pill hidden" id="alert-pill" role="status"></div>
 
         <section class="settings-drawer hidden" id="settings-drawer">
           <div class="setting-row">
@@ -120,8 +88,8 @@
         <footer class="island-footer">
           <span id="footer-updated">等待同步…</span>
           <span class="footer-right">
-            <span class="drag-tip">拖拽卡片可排序</span>
-            <span class="hotkey-hint">Alt+Shift+U</span>
+            <span class="drag-tip">拖动卡片排序</span>
+            <span class="hotkey-hint" title="Alt + Shift + U">Alt ⇧ U</span>
           </span>
         </footer>
       </div>

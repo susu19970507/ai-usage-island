@@ -77,7 +77,7 @@ const cfgAutostart = document.getElementById('cfg-autostart');
 const cfgInterval = document.getElementById('cfg-interval');
 
 let dragAccountId = null;
-const { hexToRgb, renderIconHtml, SVGS } = window.IslandIcons;
+const { hexToRgb, renderIconHtml, glyph } = window.IslandIcons;
 
 function esc(s) {
   return String(s ?? '')
@@ -107,9 +107,13 @@ function setTestBox(kind, text) {
   testBox.textContent = text;
 }
 
+const categoryNames = {
+  all: '全部', international: '海外服务', domestic: '国内服务', gateway: '中转网关', custom: '本地插件',
+};
+
 function renderCategories() {
   categoryBar.innerHTML = state.categories
-    .map((c) => `<button type="button" class="cat-pill ${state.category === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">${esc(c.label)}</button>`)
+    .map((c) => `<button type="button" class="cat-pill ${state.category === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">${esc(categoryNames[c.id] || c.label)}</button>`)
     .join('');
 }
 
@@ -132,36 +136,32 @@ function renderCatalog() {
   catalogGrid.innerHTML = filtered
     .map((p) => {
       const cnt = countByProvider.get(p.id) || 0;
-      const modeTag = p.authModes[0]?.id === 'cookie'
-        ? '浏览器 cURL'
-        : p.authModes[0]?.id === 'api-key'
-          ? 'API Key'
-          : '本地自动';
-      const metricTag = p.metricType === 'balance' ? '余额/积分' : p.metricType === 'hybrid' ? '额度+余额' : '周期额度';
+      const methods = { cookie: 'cURL', 'api-key': 'API Key', local: '本地', auto: '自动' };
+      const modeTag = p.authModes.map(m => methods[m.id] || m.label).join(' / ');
+      const metricTag = p.metricType === 'balance' ? '余额' : p.metricType === 'hybrid' ? '额度与余额' : '周期额度';
       const pRgb = hexToRgb(p.accent);
       const iconHtml = renderIconHtml(p.id, p.shortName, p.accent, 'badge-sm');
       return `
-        <button type="button" class="cat-card ${state.selectedProviderId === p.id ? 'selected' : ''}" data-provider="${esc(p.id)}" style="--p-rgb:${pRgb}">
+        <button type="button" class="cat-card ${state.selectedProviderId === p.id ? 'selected' : ''}" title="${esc(p.description || p.name)}" aria-pressed="${state.selectedProviderId === p.id}" data-provider="${esc(p.id)}" style="--p-rgb:${pRgb}">
           <div class="cat-card-top">
             ${iconHtml}
             <span class="cat-card-name">${esc(p.name)}</span>
           </div>
-          <div class="cat-card-desc">${esc(p.description || '')}</div>
           <div class="cat-card-tags">
-            <span class="mini-tag">${esc(modeTag)}</span>
-            <span class="mini-tag">${esc(metricTag)}</span>
-            ${cnt > 0 ? `<span class="mini-tag added">已绑 ${cnt}</span>` : ''}
+            <span>${esc(modeTag)}</span><span>${esc(metricTag)}</span>
+            ${cnt > 0 ? `<span class="added" title="已添加 ${cnt} 个账号">${glyph('check')}${cnt}</span>` : ''}
           </div>
         </button>
       `;
     })
-    .join('');
+    .join('') || '<div class="no-results">没有匹配的服务<br>请更换分类或搜索词</div>';
 }
 
 function applyAuthModeFields(provider, authModeId) {
+  clearFeedback();
   state.currentAuthMode = authModeId;
   const modeObj = provider.authModes.find((m) => m.id === authModeId) || provider.authModes[0];
-  const editing = Boolean(state.editingAccountId);
+  const editing = state.providers.some(p => p.id === state.editingAccountId && p.authMode === modeObj.id);
 
   fAuthModeGroup.querySelectorAll('.seg-pill').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === modeObj.id);
@@ -174,7 +174,8 @@ function applyAuthModeFields(provider, authModeId) {
 
   wrapLocalPath.classList.toggle('hidden', modeObj.id !== 'local');
   if (modeObj.id === 'local') {
-    fLocalPath.placeholder = modeObj.placeholder || '留空自动检测默认路径';
+    fLocalPath.placeholder = '留空自动检测默认路径';
+    fLocalPath.title = modeObj.placeholder || fLocalPath.placeholder;
   }
 
   wrapApiKey.classList.toggle('hidden', modeObj.id !== 'api-key');
@@ -204,11 +205,9 @@ function openFormForProvider(providerId, existingAccount = null) {
   formEl.classList.remove('hidden');
   btnCancelEdit.classList.toggle('hidden', !existingAccount);
 
-  const pRgb = hexToRgb(provider.accent);
-  formBadge.style.background = `linear-gradient(145deg, rgba(${pRgb}, 0.95), rgba(${pRgb}, 0.65))`;
-  formBadge.style.boxShadow = `0 2px 10px rgba(${pRgb}, 0.35), inset 0 1px 0 rgba(255,255,255,0.28)`;
-  formBadge.innerHTML = SVGS[provider.id] || esc(provider.shortName);
-  formTitle.textContent = existingAccount ? `编辑 ${existingAccount.name}` : `添加 ${provider.name}`;
+  formEl.querySelector('.form-scroll').scrollTop = 0;
+  formBadge.innerHTML = renderIconHtml(provider.id, provider.shortName, provider.accent, 'badge-sm');
+  formTitle.textContent = existingAccount ? `编辑 ${existingAccount.name}` : provider.name;
   formDesc.textContent = provider.description || '';
 
   fLabel.value = existingAccount ? existingAccount.name : provider.name;
@@ -246,9 +245,13 @@ function openFormForProvider(providerId, existingAccount = null) {
     provider.authModes[0].id;
   applyAuthModeFields(provider, initialMode);
 
-  btnSave.textContent = existingAccount ? '保存修改' : '验证并添加';
+  btnSave.textContent = existingAccount ? '保存修改' : '添加账号';
   setTestBox('', '');
-  renderCatalog();
+  catalogGrid.querySelectorAll('.cat-card').forEach(card => {
+    const selected = card.dataset.provider === providerId;
+    card.classList.toggle('selected', selected);
+    card.setAttribute('aria-pressed', String(selected));
+  });
 }
 
 function buildDraft() {
@@ -280,48 +283,64 @@ function formatPreviewSummary(res) {
 
 function summarizeAccountState(acc) {
   const snap = acc.snapshot;
+  if (!acc.enabled) return { cls: '', text: '已停用' };
   if (acc.loading) return { cls: '', text: '正在刷新…' };
   if (!snap) return { cls: '', text: '等待同步' };
   if (snap.ok) {
-    return { cls: 'ok', text: formatPreviewSummary(snap) };
+    return { cls: snap.stale ? 'stale' : 'ok', text: (snap.stale ? '缓存 · ' : '') + formatPreviewSummary(snap) };
   }
   return { cls: 'err', text: snap.error || '未配置或需要更新凭证' };
 }
 
 function renderAccountList() {
+  if (dragAccountId) return;
   if (state.providers.length === 0) {
     accountListEl.innerHTML = `<div class="empty-pane"><div class="empty-title">暂无已添加账号</div><div class="empty-desc">点击右上角「+ 添加账号」接入你的第一个 AI 客户端</div></div>`;
     return;
   }
 
+  const rows = [...accountListEl.querySelectorAll('.acct-row')];
+  const reorder = rows.length === state.providers.length && rows.some((row, i) => row.dataset.id !== state.providers[i].id);
+  const oldTops = new Map();
+  if (reorder && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    for (const row of rows) oldTops.set(row.dataset.id, row.offsetTop);
+  }
   accountListEl.innerHTML = state.providers
     .map((acc, idx) => {
       const st = summarizeAccountState(acc);
       const iconHtml = renderIconHtml(acc.providerId, acc.shortName, acc.accent, 'badge-sm');
       return `
         <div class="acct-row" draggable="true" data-id="${esc(acc.id)}">
-          <span class="drag-handle" title="拖拽调整顺序">⋮⋮</span>
+          <span class="drag-handle" title="拖拽调整顺序">${glyph('grip')}</span>
           ${iconHtml}
           <div class="acct-info">
             <div class="acct-name-line">
-              <span class="acct-name">${esc(acc.name)}</span>
-              <span class="mini-tag">${esc(acc.providerName || acc.providerId)}</span>
+              <span class="acct-name" title="${esc(acc.name)}">${esc(acc.name)}</span>
+              ${acc.name !== acc.providerName ? `<span class="mini-tag">${esc(acc.providerName || acc.providerId)}</span>` : ''}
               ${acc.region ? `<span class="mini-tag">${esc(acc.region)}</span>` : ''}
             </div>
-            <div class="acct-status ${st.cls}">${esc(st.text)}</div>
+            <div class="acct-status ${st.cls}" title="${esc(st.text)}">${esc(st.text)}</div>
           </div>
           <div class="acct-controls">
-            <button type="button" class="ctrl-btn" data-act="up" data-idx="${idx}" title="上移" ${idx === 0 ? 'disabled' : ''}>↑</button>
-            <button type="button" class="ctrl-btn" data-act="down" data-idx="${idx}" title="下移" ${idx === state.providers.length - 1 ? 'disabled' : ''}>↓</button>
-            <button type="button" class="ctrl-btn ${acc.pinned ? 'active' : ''}" data-act="pin" data-id="${esc(acc.id)}" title="置顶到顶部胶囊">★</button>
+            <button type="button" class="ctrl-btn" data-act="up" data-idx="${idx}" title="上移" ${idx === 0 ? 'disabled' : ''}>${glyph('up')}</button>
+            <button type="button" class="ctrl-btn" data-act="down" data-idx="${idx}" title="下移" ${idx === state.providers.length - 1 ? 'disabled' : ''}>${glyph('down')}</button>
+            <button type="button" class="ctrl-btn ${acc.pinned ? 'active' : ''}" data-act="pin" data-id="${esc(acc.id)}" title="置顶到顶部胶囊">${glyph('star')}</button>
             <button type="button" class="ctrl-btn ${acc.enabled ? 'on' : ''}" data-act="toggle" data-id="${esc(acc.id)}">${acc.enabled ? '已启用' : '已停用'}</button>
             <button type="button" class="ctrl-btn" data-act="edit" data-id="${esc(acc.id)}">编辑</button>
-            <button type="button" class="ctrl-btn danger" data-act="delete" data-id="${esc(acc.id)}">删除</button>
+            <button type="button" class="ctrl-btn danger" data-act="delete" data-id="${esc(acc.id)}" title="删除账号">${glyph('trash')}</button>
           </div>
         </div>
       `;
     })
     .join('');
+  if (oldTops.size) {
+    for (const row of accountListEl.children) {
+      const dy = oldTops.get(row.dataset.id) - row.offsetTop;
+      if (dy) row.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], {
+        duration: 240, easing: 'cubic-bezier(.2,.85,.24,1)',
+      });
+    }
+  }
 }
 
 function renderLayoutPanel() {
@@ -351,10 +370,33 @@ function renderLayoutPanel() {
 function renderAll() {
   countCatalogEl.textContent = String(state.catalog.length);
   countAccountsEl.textContent = String(state.providers.length);
-  renderCategories();
-  renderCatalog();
+  syncCatalog();
   renderAccountList();
   renderLayoutPanel();
+}
+
+// Only the catalog needs to be rebuilt when its metadata or account counts change.
+let catalogKey = '';
+function syncCatalog() {
+  const key = JSON.stringify([state.catalog, state.categories, state.providers.map(p => p.providerId)]);
+  if (catalogKey !== key) {
+    catalogKey = key;
+    renderCategories();
+    renderCatalog();
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    switchTab('add');
+    searchInput.focus();
+    searchInput.select();
+  }
+});
+
+for (const preview of layTheme.querySelectorAll('.swatch-preview')) {
+  preview.innerHTML = `<span class="sample-island"><span>${glyph('pulse')}<b>AI</b><strong>68%</strong></span><i></i></span>`;
 }
 
 // --- Events ---
@@ -363,6 +405,7 @@ navButtons.forEach((btn) => {
 });
 
 searchInput.addEventListener('input', () => {
+  catalogGrid.scrollTop = 0;
   state.query = searchInput.value;
   renderCatalog();
 });
@@ -370,6 +413,7 @@ searchInput.addEventListener('input', () => {
 categoryBar.addEventListener('click', (e) => {
   const pill = e.target.closest('.cat-pill');
   if (!pill) return;
+  catalogGrid.scrollTop = 0;
   state.category = pill.dataset.cat;
   renderCategories();
   renderCatalog();
@@ -377,7 +421,7 @@ categoryBar.addEventListener('click', (e) => {
 
 catalogGrid.addEventListener('click', (e) => {
   const card = e.target.closest('.cat-card');
-  if (!card) return;
+  if (!card || (card.dataset.provider === state.selectedProviderId && !state.editingAccountId)) return;
   openFormForProvider(card.dataset.provider, null);
 });
 
@@ -385,7 +429,7 @@ fAuthModeGroup.addEventListener('click', (e) => {
   const btn = e.target.closest('.seg-pill');
   if (!btn) return;
   const provider = getProviderMeta(state.selectedProviderId);
-  if (provider) applyAuthModeFields(provider, btn.dataset.mode);
+  if (provider && btn.dataset.mode !== state.currentAuthMode) applyAuthModeFields(provider, btn.dataset.mode);
 });
 
 btnCancelEdit.addEventListener('click', () => {
@@ -401,54 +445,95 @@ btnOpenCookiePage.addEventListener('click', () => {
   if (btnOpenCookiePage.dataset.url) window.islandAPI.openExternal(btnOpenCookiePage.dataset.url);
 });
 
+let formRevision = 0;
+function clearFeedback() {
+  formRevision++;
+  setTestBox('', '');
+  formEl.querySelectorAll('[aria-invalid]').forEach(input => input.removeAttribute('aria-invalid'));
+}
+
+formEl.addEventListener('input', clearFeedback);
+
+function validateDraft(draft) {
+  const provider = getProviderMeta(draft.providerId);
+  const previous = state.providers.find(p => p.id === draft.id);
+  const keepSecret = previous && previous.authMode === draft.authMode;
+  function invalid(field, message) {
+    setTestBox('err', message);
+    field.setAttribute('aria-invalid', 'true');
+    field.setAttribute('aria-describedby', 'test-box');
+    field.focus({ preventScroll: true });
+    field.scrollIntoView({ block: 'nearest' });
+    return false;
+  }
+  if (provider?.requiresBaseUrl && (!/^https?:\/\//i.test(draft.baseUrl) || !fBaseUrl.validity.valid)) {
+    return invalid(fBaseUrl, '请填写完整的网关地址，例如 https://example.com');
+  }
+  if (!draft.secretInput && !keepSecret) {
+    if (draft.authMode === 'api-key') return invalid(fApiKey, '请填写 API Key 或 Token。');
+    if (draft.authMode === 'cookie') return invalid(fCookie, '请粘贴浏览器请求或 Cookie。');
+  }
+  return true;
+}
+
 btnPasteCookie.addEventListener('click', async () => {
-  const txt = await window.islandAPI.readClipboardText();
-  fCookie.value = txt || '';
-  if (txt && txt.trim()) {
+  const revision = formRevision;
+  try {
+    const txt = await window.islandAPI.readClipboardText();
+    if (revision !== formRevision) return;
+    if (!txt?.trim()) return setTestBox('err', '剪贴板中没有可用文本。');
+    fCookie.value = txt;
+    clearFeedback();
     btnTest.click();
+  } catch {
+    if (revision === formRevision) setTestBox('err', '无法读取剪贴板，请手动粘贴。');
   }
 });
 
-btnTest.addEventListener('click', async () => {
-  btnTest.disabled = true;
-  setTestBox('info', '正在测试连接…');
+async function submitDraft(save) {
+  if (btnSave.disabled) return;
+  const draft = buildDraft();
+  if (!validateDraft(draft)) return;
+  const revision = formRevision;
+  btnSave.disabled = btnTest.disabled = true;
+  setTestBox('info', save ? '正在保存并同步…' : '正在测试连接…');
   try {
-    const res = await window.islandAPI.testAccount(buildDraft());
-    if (res.ok) {
-      setTestBox('ok', `✓ 连接成功：${formatPreviewSummary(res)}`);
+    const result = save ? await window.islandAPI.saveAccount(draft) : await window.islandAPI.testAccount(draft);
+    if (revision !== formRevision) {
+      if (save) showToast(result.ok ? '账号已保存' : result.error || '保存失败');
+      return;
+    }
+    if (!result.ok) {
+      setTestBox('err', [result.error || '连接失败，请检查配置', result.hint].filter(Boolean).join(' · '));
+    } else if (save) {
+      fApiKey.value = fCookie.value = '';
+      state.editingAccountId = result.id;
+      btnCancelEdit.classList.remove('hidden');
+      btnSave.textContent = '保存修改';
+      formTitle.textContent = '编辑 ' + draft.label;
+      applyAuthModeFields(getProviderMeta(draft.providerId), draft.authMode);
+      setTestBox('ok', result.preview ? '已保存 · ' + formatPreviewSummary(result.preview) : '已保存，刷新结果可在账号管理中查看。');
     } else {
-      setTestBox('err', res.error || '连接未通过，请检查配置');
+      setTestBox('ok', '验证通过 · ' + formatPreviewSummary(result));
     }
   } catch (err) {
-    setTestBox('err', err.message || '测试出错');
+    if (revision === formRevision) setTestBox('err', err.message || '操作失败，请重试。');
   } finally {
-    btnTest.disabled = false;
+    btnSave.disabled = btnTest.disabled = false;
   }
-});
+}
 
-formEl.addEventListener('submit', async (e) => {
+btnTest.addEventListener('click', () => submitDraft(false));
+formEl.addEventListener('submit', e => {
   e.preventDefault();
-  btnSave.disabled = true;
-  setTestBox('info', '正在保存并同步…');
-  try {
-    const draft = buildDraft();
-    const res = await window.islandAPI.saveAccount(draft);
-    if (res.ok) {
-      setTestBox('ok', `✓ 已保存并同步：${formatPreviewSummary(res.preview || res)}`);
-      if (!draft.id) {
-        fApiKey.value = '';
-        fCookie.value = '';
-      }
-      state.editingAccountId = null;
-    } else {
-      setTestBox('err', res.error || '保存失败');
-    }
-  } catch (err) {
-    setTestBox('err', err.message || '保存出错');
-  } finally {
-    btnSave.disabled = false;
-  }
+  submitDraft(true);
 });
+
+// Synchronize the grouping switch with manual ordering in both windows.
+async function reorderAccounts(ids) {
+  await window.islandAPI.reorderAccounts(ids);
+  if (state.config.layout?.groupByCategory) patchLayout({ groupByCategory: false });
+}
 
 // Account list buttons & Drag-and-Drop
 accountListEl.addEventListener('click', async (e) => {
@@ -461,7 +546,7 @@ accountListEl.addEventListener('click', async (e) => {
     if (swap < 0 || swap >= state.providers.length) return;
     const ids = state.providers.map((p) => p.id);
     [ids[idx], ids[swap]] = [ids[swap], ids[idx]];
-    await window.islandAPI.reorderAccounts(ids);
+    await reorderAccounts(ids);
   } else if (act === 'pin') {
     const acc = state.providers.find((p) => p.id === btn.dataset.id);
     if (acc) await window.islandAPI.updateAccountMeta(acc.id, { pinned: !acc.pinned });
@@ -475,7 +560,12 @@ accountListEl.addEventListener('click', async (e) => {
       openFormForProvider(acc.providerId, acc);
     }
   } else if (act === 'delete') {
-    await window.islandAPI.deleteAccount(btn.dataset.id);
+    const id = btn.dataset.id;
+    const account = state.providers.find(p => p.id === id);
+    if (account && window.confirm(`删除账号「${account.name}」及其本机凭据？此操作无法撤销。`)) {
+      await window.islandAPI.deleteAccount(id);
+      if (state.editingAccountId === id) openFormForProvider(account.providerId);
+    }
   }
 });
 
@@ -483,13 +573,16 @@ accountListEl.addEventListener('dragstart', (e) => {
   const row = e.target.closest('.acct-row');
   if (!row) return;
   dragAccountId = row.dataset.id;
+  e.dataTransfer.setData('text/plain', dragAccountId);
   row.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'move';
 });
 
 accountListEl.addEventListener('dragover', (e) => {
+  if (!dragAccountId) return;
   e.preventDefault();
   const row = e.target.closest('.acct-row');
+  if (row?.classList.contains('drag-over')) return;
   accountListEl.querySelectorAll('.acct-row.drag-over').forEach((r) => r.classList.remove('drag-over'));
   if (row && row.dataset.id !== dragAccountId) row.classList.add('drag-over');
 });
@@ -506,17 +599,18 @@ accountListEl.addEventListener('drop', async (e) => {
   ids.splice(from, 1);
   ids.splice(to, 0, dragAccountId);
   dragAccountId = null;
-  await window.islandAPI.reorderAccounts(ids);
+  await reorderAccounts(ids);
 });
 
 accountListEl.addEventListener('dragend', () => {
   dragAccountId = null;
   accountListEl.querySelectorAll('.acct-row').forEach((r) => r.classList.remove('drag-over', 'dragging'));
+  renderAccountList();
 });
 
 // Layout studio handlers
 function patchLayout(patch) {
-  window.islandAPI.updateConfig({ layout: { ...(state.config.layout || {}), ...patch } });
+  window.islandAPI.updateConfig({ layout: patch });
 }
 
 layTheme.addEventListener('click', (e) => {
@@ -556,14 +650,27 @@ cfgAutostart.addEventListener('change', () => window.islandAPI.updateConfig({ au
 cfgInterval.addEventListener('change', () => window.islandAPI.updateConfig({ refreshIntervalSec: Number(cfgInterval.value) }));
 
 document.getElementById('btn-refresh-all').addEventListener('click', () => window.islandAPI.refreshAll());
-document.getElementById('btn-goto-add').addEventListener('click', () => switchTab('add'));
+document.getElementById('btn-goto-add').addEventListener('click', () => handleNavigation({ tab: 'add' }));
 document.getElementById('btn-preview-island').addEventListener('click', () => window.islandAPI.requestState('expanded'));
 document.getElementById('btn-open-plugins').addEventListener('click', () => window.islandAPI.openPluginsDir());
-document.getElementById('btn-reload-plugins').addEventListener('click', () => window.islandAPI.reloadPlugins());
+let toastTimer;
+function showToast(message) {
+  const toast = document.getElementById('toast');
+  toast.textContent = message;
+  toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add('hidden'), 2600);
+}
+
+document.getElementById('btn-reload-plugins').addEventListener('click', async () => {
+  const result = await window.islandAPI.reloadPlugins();
+  showToast(result.errors?.length ? `${result.errors.length} 个插件加载失败` : '已重新加载插件');
+});
 
 function handleNavigation(opts) {
   if (!opts) return;
   if (opts.tab && tabPanels[opts.tab]) switchTab(opts.tab);
+  if (opts.tab === 'add' && !opts.editAccountId && state.editingAccountId) openFormForProvider(state.selectedProviderId);
   if (opts.editAccountId) {
     const acc = state.providers.find((p) => p.id === opts.editAccountId);
     if (acc) {
@@ -593,4 +700,5 @@ window.islandAPI.getInitialState().then((init) => {
   state.config = init.config || {};
   renderAll();
   if (init.initialNav) handleNavigation(init.initialNav);
+  if (!state.selectedProviderId && state.catalog.length) openFormForProvider(state.catalog[0].id);
 });

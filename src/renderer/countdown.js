@@ -21,7 +21,7 @@
     const target = new Date(isoString).getTime();
     if (!Number.isFinite(target)) return null;
 
-    const diffSec = Math.floor((target - nowMs) / 1000);
+    const diffSec = Math.ceil((target - nowMs) / 1000);
     if (diffSec <= 0) {
       return {
         text: '已重置 · 同步中',

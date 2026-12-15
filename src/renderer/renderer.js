@@ -66,16 +66,10 @@ let settingsOpen = false;
 let alertTimer = null;
 let dragCardId = null;
 const autoRefreshedResets = new Set();
+let cardKey = '';
 
 const { formatLiveCountdown, formatRelativeTime } = window.IslandCountdown;
-const { hexToRgb, renderIconHtml, renderMiniRing } = window.IslandIcons;
-
-function ringColorForTone(tone, accent) {
-  if (tone === 'danger') return '#f43f5e';
-  if (tone === 'warn') return '#f59e0b';
-  if (tone === 'ok') return '#34d399';
-  return accent || '#64748b';
-}
+const { hexToRgb, renderIconHtml, renderMiniRing, glyph } = window.IslandIcons;
 
 function toneForUsed(usedPercent) {
   if (typeof usedPercent !== 'number' || !Number.isFinite(usedPercent)) return 'muted';
@@ -128,8 +122,20 @@ function findNearestReset(providers) {
 }
 
 function tickLiveCountdowns() {
-  if (state.mode === 'hidden') return;
   const now = Date.now();
+  // Use account data even when a window is omitted by the minimal layout.
+  for (const p of state.providers) {
+    if (!p.enabled || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
+    let due = false;
+    for (const w of p.snapshot.windows) {
+      if (!w.resetsAt || !(Date.parse(w.resetsAt) <= now)) continue;
+      const key = `${p.id}:${w.resetsAt}`;
+      if (autoRefreshedResets.has(key)) continue;
+      autoRefreshedResets.add(key);
+      due = true;
+    }
+    if (due) window.islandAPI.refreshProvider(p.id);
+  }
 
   document.querySelectorAll('[data-resets-at]').forEach((el) => {
     const iso = el.dataset.resetsAt;
@@ -144,15 +150,6 @@ function tickLiveCountdowns() {
 
     el.classList.toggle('soon', info.soon && !info.expired);
     el.classList.toggle('expired', info.expired);
-
-    // Automatically refresh that account once the countdown hits zero
-    if (info.expired && el.dataset.accountId) {
-      const key = `${el.dataset.accountId}:${iso}`;
-      if (!autoRefreshedResets.has(key)) {
-        autoRefreshedResets.add(key);
-        window.islandAPI.refreshProvider(el.dataset.accountId);
-      }
-    }
   });
 
   if (state.mode === 'expanded' && footerUpdatedEl.dataset.updatedAt) {
@@ -161,16 +158,19 @@ function tickLiveCountdowns() {
   }
 }
 
+function displayPercent(usedPercent) {
+  return state.config.displayPercentMode === 'remaining' ? Math.max(0, 100 - usedPercent) : usedPercent;
+}
+
 function formatPercent(usedPercent) {
   const mode = state.config.displayPercentMode || 'used';
-  const val = mode === 'remaining' ? Math.max(0, 100 - usedPercent) : usedPercent;
+  const val = displayPercent(usedPercent);
   const rounded = Math.round(val);
   return mode === 'remaining' ? `剩 ${rounded}%` : `已用 ${rounded}%`;
 }
 
 function formatCompactPercent(usedPercent) {
-  const mode = state.config.displayPercentMode || 'used';
-  const val = mode === 'remaining' ? Math.max(0, 100 - usedPercent) : usedPercent;
+  const val = displayPercent(usedPercent);
   return `${Math.round(val)}%`;
 }
 
@@ -199,12 +199,11 @@ function renderCompact() {
   let enabled = state.providers.filter((p) => p.enabled);
 
   if (!showBal) {
-    const quotaOnly = enabled.filter((p) => p.metricType !== 'balance');
-    if (quotaOnly.length > 0) enabled = quotaOnly;
+    enabled = enabled.filter((p) => p.metricType !== 'balance');
   }
 
   if (enabled.length === 0) {
-    compactBarEl.innerHTML = `<span class="compact-chip"><span class="compact-name">点击添加账号</span></span>`;
+    compactBarEl.innerHTML = `<span class="compact-chip"><span class="compact-name">${state.providers.some(p => p.enabled) ? '展开查看余额' : '展开添加账号'}</span></span>`;
     return;
   }
 
@@ -215,8 +214,7 @@ function renderCompact() {
   ].slice(0, maxItems);
 
   const parts = [];
-  ordered.forEach((p, idx) => {
-    if (idx > 0) parts.push('<span class="compact-sep"></span>');
+  ordered.forEach((p) => {
     const maxUsed = maxUsedOfProvider(p);
     const balShort = p.snapshot?.ok && p.snapshot?.balance?.short ? p.snapshot.balance.short : null;
     let tone = 'muted';
@@ -226,17 +224,17 @@ function renderCompact() {
     if (maxUsed !== null) {
       tone = toneForUsed(maxUsed);
       text = formatCompactPercent(maxUsed);
-      indicator = renderMiniRing(maxUsed, ringColorForTone(tone, p.accent));
+      indicator = renderMiniRing(displayPercent(maxUsed), 'currentColor');
     } else if (balShort) {
       tone = 'balance';
       text = balShort;
-      indicator = `<span class="dot" style="background:${escapeHtml(p.accent || '#34d399')};box-shadow:0 0 6px ${escapeHtml(p.accent || '#34d399')}"></span>`;
+      indicator = glyph('wallet');
     } else {
-      indicator = `<span class="dot" style="background:${escapeHtml(p.accent || '#64748b')}"></span>`;
+      indicator = '<span class="dot"></span>';
     }
 
     parts.push(`
-      <span class="compact-chip">
+      <span class="compact-chip tone-${tone}" title="${escapeHtml(p.name)} · ${escapeHtml(text)}">
         ${indicator}
         <span class="compact-name">${escapeHtml(p.shortName || p.name)}</span>
         <span class="compact-val tone-${tone}">${escapeHtml(text)}</span>
@@ -250,9 +248,8 @@ function renderCompact() {
       const cd = formatLiveCountdown(nearest.iso);
       if (cd) {
         parts.push(`
-          <span class="compact-sep"></span>
           <span class="compact-countdown ${cd.soon ? 'soon' : ''}" data-resets-at="${escapeHtml(nearest.iso)}" data-account-id="${escapeHtml(nearest.accountId)}" data-countdown-style="compact" title="最近一次额度重置倒计时">
-            <span>⏱</span>
+            ${glyph('clock')}
             <span class="cd-text">${escapeHtml(cd.shortText)}</span>
           </span>
         `);
@@ -260,18 +257,26 @@ function renderCompact() {
     }
   }
 
-  if (enabled.length > ordered.length) {
-    parts.push(`<span class="compact-sep"></span><span class="compact-chip"><span class="compact-name">+${enabled.length - ordered.length}</span></span>`);
-  }
-
+  parts.push('<span class="compact-more" hidden></span>');
   compactBarEl.innerHTML = parts.join('');
+  const chips = [...compactBarEl.querySelectorAll('.compact-chip')];
+  const more = compactBarEl.querySelector('.compact-more');
+  let count = enabled.length - chips.length;
+  // Reserve the clock and overflow count before fitting the last account.
+  while (true) {
+    more.hidden = count === 0;
+    more.textContent = '+' + count;
+    if (compactBarEl.offsetWidth <= window.innerWidth - 36 || chips.length <= 1) break;
+    chips.pop().remove();
+    count++;
+  }
 }
 
 function renderCard(p) {
   const snap = p.snapshot;
   const density = state.config.layout?.density || 'normal';
   const tags = [];
-  if (snap?.plan) tags.push(`<span class="tag">${escapeHtml(snap.plan)}</span>`);
+  if (snap?.plan) tags.push(`<span class="tag" title="${escapeHtml(snap.plan)}">${escapeHtml(snap.plan)}</span>`);
   if (typeof snap?.credits === 'number' && !snap?.balance) {
     tags.push(`<span class="tag credits">$${snap.credits.toFixed(2)}</span>`);
   }
@@ -289,7 +294,7 @@ function renderCard(p) {
         .join('');
       blocks.push(`
         <div class="balance-hero">
-          <span class="balance-amount">${escapeHtml(snap.balance.display)}</span>
+          <div class="balance-main"><span class="balance-label">${glyph('wallet')} 可用余额</span><span class="balance-amount">${escapeHtml(snap.balance.display)}</span></div>
           ${chips ? `<span class="balance-details">${chips}</span>` : ''}
         </div>
       `);
@@ -302,15 +307,15 @@ function renderCard(p) {
         const tone = toneForUsed(w.usedPercent);
         const cd = w.resetsAt ? formatLiveCountdown(w.resetsAt) : null;
         const staticSub = !cd ? (w.subtitle || w.resetDescription || '') : '';
-        const barWidth = Math.max(2, Math.min(100, w.usedPercent));
+        const barWidth = Math.max(0, Math.min(100, displayPercent(w.usedPercent)));
         const resetHtml = cd
-          ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}"><span class="tick-dot"></span><span class="cd-text">${escapeHtml(cd.text)}</span></span>`
+          ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}">${glyph('clock')}<span class="cd-text">${escapeHtml(cd.text)}</span></span>`
           : (staticSub ? `<span class="win-reset">${escapeHtml(staticSub)}</span>` : '');
         const exhausted = w.usedPercent >= 99.5;
         return `
           <div class="win-row ${exhausted ? 'is-exhausted' : ''}">
             <div class="win-meta">
-              <span class="win-label">${escapeHtml(w.title)}</span>
+              <span class="win-label" title="${escapeHtml(w.title)}">${escapeHtml(w.title)}</span>
               <span class="win-right">
                 ${resetHtml}
                 <span class="win-pct tone-${tone}">${escapeHtml(formatPercent(w.usedPercent))}</span>
@@ -365,15 +370,10 @@ function renderCard(p) {
         </div>
         <div class="card-right-btns">
           <button class="mini-refresh" data-action="edit-account" data-id="${escapeHtml(p.id)}" title="编辑账号">
-            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M11.4 2.6l2 2-7.8 7.8-2.6.6.6-2.6 7.8-7.8z" />
-            </svg>
+            ${glyph('edit')}
           </button>
           <button class="mini-refresh ${p.loading ? 'spinning' : ''}" data-action="retry" data-id="${escapeHtml(p.id)}" title="刷新">
-            <svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
-              <path d="M13.5 2.8v2.6h-2.6" />
-            </svg>
+            ${glyph('refresh')}
           </button>
         </div>
       </div>
@@ -383,18 +383,25 @@ function renderCard(p) {
 }
 
 function renderCardsArea() {
+  if (dragCardId) return;
   const enabled = state.providers.filter((p) => p.enabled);
+  const { groupByCategory, density } = state.config.layout || {};
+  const key = JSON.stringify([enabled, groupByCategory, density, state.config.displayPercentMode]);
+  if (key === cardKey) return;
+  cardKey = key;
   if (enabled.length === 0) {
     cardsEl.innerHTML = `
-      <div class="card" style="grid-column:1/-1;cursor:default;">
-        <div class="callout-hint">暂无启用的 AI 账号，点击右上角 <strong>+</strong> 添加国内外主流 Agent 套餐或余额账号。</div>
+      <div class="card empty-card">
+        <span>暂无启用的账号</span>
+        <button class="pill-btn primary" data-action="manage">管理账号</button>
+        <button class="pill-btn" data-action="add">添加账号</button>
       </div>
     `;
     return;
   }
 
   if (state.config.layout?.groupByCategory) {
-    const order = ['international', 'domestic', 'gateway', 'custom'];
+    const order = new Set([...Object.keys(CATEGORY_TITLES), ...enabled.map(p => p.category || 'international')]);
     const html = [];
     for (const cat of order) {
       const items = enabled.filter((p) => (p.category || 'international') === cat);
@@ -402,16 +409,39 @@ function renderCardsArea() {
       html.push(`<div class="group-label">${escapeHtml(CATEGORY_TITLES[cat] || cat)}</div>`);
       html.push(...items.map(renderCard));
     }
-    cardsEl.innerHTML = html.join('');
+    replaceCards(html.join(''));
     return;
   }
 
-  cardsEl.innerHTML = enabled.map(renderCard).join('');
+  replaceCards(enabled.map(renderCard).join(''));
+}
+
+function replaceCards(html) {
+  const old = [...cardsEl.querySelectorAll('[data-account]')];
+  const animate = old.length && state.mode === 'expanded' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const positions = new Map();
+  if (animate) {
+    for (const card of old) positions.set(card.dataset.account, [card.offsetLeft, card.offsetTop]);
+  }
+  cardsEl.innerHTML = html;
+  if (!animate) return;
+  const cards = [...cardsEl.querySelectorAll('[data-account]')];
+  if (cards.length !== old.length || cards.every((c, i) => c.dataset.account === old[i].dataset.account)) return;
+  for (const card of cards) {
+    const before = positions.get(card.dataset.account);
+    if (!before) continue;
+    const dx = before[0] - card.offsetLeft;
+    const dy = before[1] - card.offsetTop;
+    if (dx || dy) card.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], {
+      duration: 240, easing: 'cubic-bezier(.2,.85,.24,1)',
+    });
+  }
 }
 
 function renderSettings() {
   settingsDrawer.classList.toggle('hidden', !settingsOpen);
   btnSettings.classList.toggle('active', settingsOpen);
+  btnSettings.setAttribute('aria-expanded', String(settingsOpen));
 
   const lay = state.config.layout || {};
   segCols.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.cols) === (lay.columns || 1)));
@@ -429,7 +459,7 @@ function renderSettings() {
   pluginListEl.innerHTML = state.providers
     .map((p) => `
       <button class="plugin-toggle ${p.enabled ? 'on' : ''}" data-action="toggle-account" data-id="${escapeHtml(p.id)}">
-        <span class="dot" style="background:${escapeHtml(p.accent || '#6366f1')}"></span>
+        <span class="dot" style="background:rgb(${hexToRgb(p.accent)})"></span>
         <span>${escapeHtml(p.name)}</span>
       </button>
     `)
@@ -444,6 +474,15 @@ function renderSettings() {
 }
 
 function renderAll() {
+  // Drop obsolete timestamps while retaining the guard for stale snapshots.
+  if (autoRefreshedResets.size) {
+    const active = new Set();
+    for (const p of state.providers) {
+      if (!Array.isArray(p.snapshot?.windows)) continue;
+      for (const w of p.snapshot.windows) active.add(`${p.id}:${w.resetsAt}`);
+    }
+    for (const key of autoRefreshedResets) if (!active.has(key)) autoRefreshedResets.delete(key);
+  }
   const anyLoading = state.providers.some((p) => p.enabled && p.loading);
   const tone = overallTone();
   const lay = state.config.layout || {};
@@ -455,10 +494,15 @@ function renderAll() {
   document.documentElement.style.setProperty('--bg-alpha', String(alpha));
   islandEl.className = `state-${state.mode} tone-${tone} theme-${theme} cols-${cols} density-${density}${anyLoading ? ' is-loading' : ''}`;
 
+  document.getElementById('enabled-count').textContent = state.providers.filter(p => p.enabled).length;
   btnRefresh.classList.toggle('spinning', anyLoading);
   btnAutohide.classList.toggle('active', Boolean(state.config.autoHide));
   btnPin.classList.toggle('active', Boolean(state.config.pinned));
-  btnModePct.textContent = state.config.displayPercentMode === 'remaining' ? '剩' : '用';
+  btnPin.setAttribute('aria-pressed', String(Boolean(state.config.pinned)));
+  btnPin.title = state.config.pinned ? '取消固定' : '固定展开';
+  btnAutohide.setAttribute('aria-pressed', String(Boolean(state.config.autoHide)));
+  btnAutohide.title = state.config.autoHide ? '切换为常驻胶囊' : '切换为自动隐藏';
+  btnModePct.textContent = state.config.displayPercentMode === 'remaining' ? '剩余' : '已用';
   btnModePct.title = state.config.displayPercentMode === 'remaining' ? '当前显示剩余比例，点击切换已用' : '当前显示已用比例，点击切换剩余';
 
   renderCompact();
@@ -500,12 +544,12 @@ btnSettings.addEventListener('click', () => {
 segCols.addEventListener('click', (e) => {
   const b = e.target.closest('.seg-btn');
   if (!b) return;
-  window.islandAPI.updateConfig({ layout: { ...(state.config.layout || {}), columns: Number(b.dataset.cols) } });
+  window.islandAPI.updateConfig({ layout: { columns: Number(b.dataset.cols) } });
 });
 segDensity.addEventListener('click', (e) => {
   const b = e.target.closest('.seg-btn');
   if (!b) return;
-  window.islandAPI.updateConfig({ layout: { ...(state.config.layout || {}), density: b.dataset.density } });
+  window.islandAPI.updateConfig({ layout: { density: b.dataset.density } });
 });
 segInterval.addEventListener('click', (e) => {
   const btn = e.target.closest('.seg-btn');
@@ -541,7 +585,9 @@ cardsEl.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
-  if (action === 'retry') {
+  if (action === 'manage') btnManageAccounts.click();
+  else if (action === 'add') btnAddAccount.click();
+  else if (action === 'retry') {
     window.islandAPI.refreshProvider(btn.dataset.id);
   } else if (action === 'edit-account') {
     window.islandAPI.openAccountCenter({ tab: 'add', editAccountId: btn.dataset.id });
@@ -560,13 +606,16 @@ cardsEl.addEventListener('dragstart', (e) => {
   const card = e.target.closest('.card[data-account]');
   if (!card) return;
   dragCardId = card.dataset.account;
+  e.dataTransfer.setData('text/plain', dragCardId);
   card.classList.add('dragging');
   e.dataTransfer.effectAllowed = 'move';
 });
 
 cardsEl.addEventListener('dragover', (e) => {
+  if (!dragCardId) return;
   e.preventDefault();
   const card = e.target.closest('.card[data-account]');
+  if (card?.classList.contains('drag-over')) return;
   cardsEl.querySelectorAll('.card.drag-over').forEach((c) => c.classList.remove('drag-over'));
   if (card && card.dataset.account !== dragCardId) card.classList.add('drag-over');
 });
@@ -584,19 +633,36 @@ cardsEl.addEventListener('drop', async (e) => {
   ids.splice(to, 0, dragCardId);
   dragCardId = null;
   await window.islandAPI.reorderAccounts(ids);
+  if (state.config.layout?.groupByCategory) {
+    window.islandAPI.updateConfig({ layout: { groupByCategory: false } });
+  }
 });
 
 cardsEl.addEventListener('dragend', () => {
   dragCardId = null;
   cardsEl.querySelectorAll('.card').forEach((c) => c.classList.remove('drag-over', 'dragging'));
+  renderCardsArea();
 });
+
+// The layers keep their natural size during the spring, so text never reflows
+// at intermediate widths. Only the actual hit surface animates.
+const expandedView = islandEl.querySelector('.view-expanded');
+const contentObserver = new ResizeObserver(() => {
+  islandEl.style.setProperty('--panel-height', expandedView.offsetHeight + 'px');
+  islandEl.style.setProperty('--pill-width', compactBarEl.offsetWidth + 'px');
+});
+contentObserver.observe(expandedView);
+contentObserver.observe(compactBarEl);
+window.addEventListener('resize', renderCompact);
 
 // Resize observer for pixel-accurate click-through hit box
 const ro = new ResizeObserver(() => reportIslandRect());
 ro.observe(islandEl);
-islandEl.addEventListener('transitionend', reportIslandRect);
+islandEl.addEventListener('transitionend', (event) => {
+  if (event.target === islandEl) reportIslandRect();
+});
 
-// Smooth 1-second in-place countdown tick (no DOM rebuilds, zero CPU when hidden)
+// Smooth 1-second in-place countdown tick (no DOM rebuilds)
 setInterval(tickLiveCountdowns, 1000);
 
 window.islandAPI.onUsageUpdate((payload) => {
@@ -610,7 +676,13 @@ window.islandAPI.onUsageUpdate((payload) => {
 window.islandAPI.onModeChange(({ mode }) => {
   state.mode = mode;
   if (mode !== 'expanded') settingsOpen = false;
-  renderAll();
+  islandEl.classList.remove('state-hidden', 'state-compact', 'state-expanded');
+  islandEl.classList.add('state-' + mode);
+  if (mode === 'expanded') {
+    footerUpdatedEl.textContent = formatRelativeTime(footerUpdatedEl.dataset.updatedAt);
+  }
+  renderSettings();
+  requestAnimationFrame(reportIslandRect);
 });
 
 window.islandAPI.onAlert((alert) => {
