@@ -1,6 +1,6 @@
 {
   "name": "ai-usage-island",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Dynamic-island style usage monitor for Codex, Antigravity, and custom AI agent plugins",
   "main": "src/main.js",
   "scripts": {

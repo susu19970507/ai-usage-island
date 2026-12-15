@@ -9,7 +9,7 @@
 </head>
 <body>
   <div id="stage">
-    <div id="island" class="state-hidden tone-idle" role="region" aria-label="AI 用量灵动岛">
+    <div id="island" class="state-hidden tone-idle cols-1 density-normal" role="region" aria-label="AI 用量灵动岛">
       <!-- Hidden top-edge bar -->
       <div class="view-hidden">
         <span class="notch-line"></span>
@@ -27,7 +27,19 @@
             <span class="alert-pill hidden" id="alert-pill"></span>
           </div>
           <div class="actions">
-            <button class="icon-btn" id="btn-mode-pct" title="切换显示：已用 / 剩余">%</button>
+            <button class="icon-btn accent-btn" id="btn-add-account" title="添加国内外 AI 账号 (+)">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M8 3.2v9.6M3.2 8h9.6" />
+              </svg>
+            </button>
+            <button class="icon-btn" id="btn-layout-studio" title="自定义排版（列数 / 密度 / 位置）">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2.2" y="2.5" width="4.8" height="11" rx="1.1" />
+                <rect x="9" y="2.5" width="4.8" height="4.8" rx="1.1" />
+                <rect x="9" y="9.3" width="4.8" height="4.2" rx="1.1" />
+              </svg>
+            </button>
+            <button class="icon-btn" id="btn-mode-pct" title="切换显示：已用 / 剩余">用</button>
             <button class="icon-btn" id="btn-refresh" title="立即刷新全部">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
@@ -47,7 +59,7 @@
                 <path d="M8 9.8v3.7" />
               </svg>
             </button>
-            <button class="icon-btn" id="btn-settings" title="设置与插件">
+            <button class="icon-btn" id="btn-settings" title="快捷设置">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="8" cy="8" r="2.2" />
                 <path d="M8 2v1.4M8 12.6V14M2 8h1.4M12.6 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1" />
@@ -58,6 +70,18 @@
 
         <section class="settings-drawer hidden" id="settings-drawer">
           <div class="setting-row">
+            <span class="setting-label">快速排版</span>
+            <div class="seg-group" id="seg-cols">
+              <button class="seg-btn" data-cols="1">单列</button>
+              <button class="seg-btn" data-cols="2">双列</button>
+            </div>
+            <div class="seg-group" id="seg-density">
+              <button class="seg-btn" data-density="normal">标准</button>
+              <button class="seg-btn" data-density="compact">紧凑</button>
+              <button class="seg-btn" data-density="minimal">极简</button>
+            </div>
+          </div>
+          <div class="setting-row">
             <span class="setting-label">自动刷新</span>
             <div class="seg-group" id="seg-interval">
               <button class="seg-btn" data-sec="60">1分</button>
@@ -67,24 +91,21 @@
             </div>
           </div>
           <div class="setting-row">
-            <span class="setting-label">自动隐藏</span>
-            <button class="switch-btn" id="sw-autohide">开启</button>
-          </div>
-          <div class="setting-row">
-            <span class="setting-label">游戏 / 全屏免打扰</span>
-            <button class="switch-btn" id="sw-gamednd">开启</button>
-          </div>
-          <div class="setting-row">
-            <span class="setting-label">开机自启</span>
-            <button class="switch-btn" id="sw-autostart">关闭</button>
+            <span class="setting-label">快捷开关</span>
+            <div class="mini-switches">
+              <button class="switch-btn" id="sw-autohide">自动隐藏</button>
+              <button class="switch-btn" id="sw-gamednd">游戏免打扰</button>
+              <button class="switch-btn" id="sw-autostart">开机自启</button>
+            </div>
           </div>
           <div class="setting-block">
             <div class="setting-block-head">
-              <span class="setting-label">客户端插件</span>
+              <span class="setting-label">账号与插件</span>
               <div class="mini-links">
+                <button class="link-btn" id="btn-manage-accounts">管理账号</button>
                 <button class="link-btn" id="btn-open-plugins">插件目录</button>
                 <button class="link-btn" id="btn-reload-plugins">重载</button>
-                <button class="link-btn" id="btn-copy-statusline" title="复制 agy statusLine 回调配置">statusLine 配置</button>
+                <button class="link-btn" id="btn-copy-statusline">statusLine</button>
               </div>
             </div>
             <div class="plugin-list" id="plugin-list"></div>
@@ -96,7 +117,10 @@
 
         <footer class="island-footer">
           <span id="footer-updated">等待同步…</span>
-          <span class="hotkey-hint">Alt+Shift+U 唤出</span>
+          <span class="footer-right">
+            <span class="drag-tip">拖拽卡片可排序</span>
+            <span class="hotkey-hint">Alt+Shift+U</span>
+          </span>
         </footer>
       </div>
     </div>

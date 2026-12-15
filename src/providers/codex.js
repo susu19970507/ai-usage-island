@@ -1,7 +1,6 @@
 'use strict';
 // OpenAI Codex usage provider plugin.
-// Reads ~/.codex/auth.json (or $CODEX_HOME/auth.json) read-only and queries the
-// Codex usage endpoint. Never modifies or writes credentials back to disk.
+// Reads ~/.codex/auth.json (or custom account.localPath / $CODEX_HOME) read-only.
 
 const fs = require('fs');
 const os = require('os');
@@ -9,7 +8,11 @@ const path = require('path');
 
 const USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage';
 
-function authPath() {
+function resolveAuthPath(localPath) {
+  const custom = String(localPath || '').trim();
+  if (custom) {
+    return custom.toLowerCase().endsWith('.json') ? custom : path.join(custom, 'auth.json');
+  }
   const home = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
   return path.join(home, 'auth.json');
 }
@@ -23,9 +26,8 @@ function sleepSync(ms) {
   }
 }
 
-function readCredentials(filePath = authPath()) {
+function readCredentials(filePath = resolveAuthPath()) {
   if (!fs.existsSync(filePath)) return null;
-  // Codex may be mid-write; retry briefly on parse error.
   for (let i = 0; i < 3; i++) {
     try {
       const root = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -85,16 +87,17 @@ function parseCodexResponse(data) {
 async function fetchCodex(ctxOrFetch) {
   const fetchFn = typeof ctxOrFetch === 'function' ? ctxOrFetch : ctxOrFetch.fetch;
   const signal = typeof ctxOrFetch === 'object' ? ctxOrFetch.signal : undefined;
+  const localPath = typeof ctxOrFetch === 'object' ? ctxOrFetch.account?.localPath : '';
   const base = { id: 'codex', name: 'Codex', shortName: 'CDX', accent: '#10a37f', source: 'oauth' };
 
-  const cred = readCredentials();
+  const cred = readCredentials(resolveAuthPath(localPath));
   if (!cred || !cred.accessToken) {
     return {
       ...base,
       ok: false,
       kind: 'setup',
       error: '未找到 Codex 登录凭据',
-      hint: '请打开 Codex 客户端或运行 codex login 登录后自动同步',
+      hint: '请打开 Codex 客户端或运行 codex login 登录后自动同步（也可在账号中心指定自定义 CODEX_HOME）',
       copyCommand: 'codex login',
     };
   }
@@ -135,6 +138,13 @@ module.exports = {
   name: 'Codex',
   shortName: 'CDX',
   accent: '#10a37f',
+  category: 'international',
+  metricType: 'quota',
+  description: 'OpenAI Codex / ChatGPT 5 小时与每周额度及余额',
+  authModes: [
+    { id: 'local', label: '本地自动读取', placeholder: '留空自动读取 ~/.codex/auth.json，可填自定义目录以区分多账号' },
+  ],
+  docsUrl: 'https://chatgpt.com/codex',
   enabledByDefault: true,
   fetch: fetchCodex,
   fetchCodex,

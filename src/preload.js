@@ -4,19 +4,30 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('islandAPI', {
   getInitialState: () => ipcRenderer.invoke('island:get-state'),
   refreshAll: () => ipcRenderer.invoke('island:refresh-all'),
-  refreshProvider: (id) => ipcRenderer.invoke('island:refresh-provider', id),
+  refreshProvider: (accountId) => ipcRenderer.invoke('island:refresh-provider', accountId),
   updateConfig: (patch) => ipcRenderer.invoke('island:update-config', patch),
+
+  // Account & Layout Center
+  openAccountCenter: (opts) => ipcRenderer.invoke('island:open-account-center', opts || {}),
+  testAccount: (draft) => ipcRenderer.invoke('island:test-account', draft),
+  saveAccount: (draft) => ipcRenderer.invoke('island:save-account', draft),
+  deleteAccount: (accountId) => ipcRenderer.invoke('island:delete-account', accountId),
+  reorderAccounts: (orderedIds) => ipcRenderer.invoke('island:reorder-accounts', orderedIds),
+  updateAccountMeta: (accountId, patch) => ipcRenderer.invoke('island:update-account-meta', accountId, patch),
+
+  // Plugins & OS helpers
   reloadPlugins: () => ipcRenderer.invoke('island:reload-plugins'),
   openPluginsDir: () => ipcRenderer.invoke('island:open-plugins-dir'),
   openExternal: (url) => ipcRenderer.invoke('island:open-external', url),
   copyText: (text) => ipcRenderer.invoke('island:copy-text', text),
   readClipboardText: () => ipcRenderer.invoke('island:read-clipboard'),
   copyStatusLineSnippet: () => ipcRenderer.invoke('island:copy-statusline-snippet'),
-  openGeminiSetup: () => ipcRenderer.invoke('island:open-gemini-setup'),
-  saveGeminiCookie: (raw) => ipcRenderer.invoke('island:save-gemini-cookie', raw),
-  clearGeminiCookie: () => ipcRenderer.invoke('island:clear-gemini-cookie'),
+
+  // Dynamic Island window geometry
   reportRect: (rect) => ipcRenderer.send('island:rect', rect),
   requestState: (mode) => ipcRenderer.send('island:request-state', mode),
+
+  // Subscriptions
   onUsageUpdate: (cb) => {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('usage:update', handler);
@@ -31,5 +42,10 @@ contextBridge.exposeInMainWorld('islandAPI', {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('usage:alert', handler);
     return () => ipcRenderer.removeListener('usage:alert', handler);
+  },
+  onCenterNavigate: (cb) => {
+    const handler = (_e, opts) => cb(opts);
+    ipcRenderer.on('center:navigate', handler);
+    return () => ipcRenderer.removeListener('center:navigate', handler);
   },
 });

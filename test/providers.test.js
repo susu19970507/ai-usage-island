@@ -12,6 +12,11 @@ const statusLine = require('../src/capture-statusline');
 const { loadProviders } = require('../src/providers/registry');
 const { UsageScheduler } = require('../src/scheduler');
 const dnd = require('../src/dnd');
+const intl = require('../src/providers/international');
+const dom = require('../src/providers/domestic');
+const httpUtils = require('../src/providers/http-utils');
+const secrets = require('../src/secrets');
+const store = require('../src/store');
 
 describe('Codex provider', () => {
   it('maps primary and secondary windows, plan, and credits', () => {
@@ -173,7 +178,7 @@ describe('Gemini app provider', () => {
     });
     assert.equal(result.ok, false);
     assert.equal(result.kind, 'setup');
-    assert.equal(result.action.type, 'setup-gemini');
+    assert.equal(result.action.type, 'edit-account');
   });
 });
 
@@ -395,5 +400,112 @@ describe('Game / Fullscreen DND detector', () => {
       style: 0x94000000,
     });
     assert.equal(desktop.active, false);
+  });
+});
+
+describe('Domestic & international provider parsers', () => {
+  it('parses DeepSeek, SiliconFlow, OpenRouter, and One-API/New-API balances', () => {
+    const ds = dom.parseDeepSeekBalance({
+      is_available: true,
+      balance_infos: [{ currency: 'CNY', total_balance: '48.20', granted_balance: '8.20', topped_up_balance: '40.00' }],
+    });
+    assert.equal(ds.balance.display, '¥48.20');
+    assert.equal(ds.balance.details.length, 2);
+
+    const sf = dom.parseSiliconFlow({ code: 20000, data: { totalBalance: '12.50', chargeBalance: '10.00', balance: '2.50' } }, 'cn');
+    assert.equal(sf.balance.display, '¥12.50');
+
+    const or = intl.parseOpenRouter({ data: { total_credits: 20, total_usage: 5.5 } }, { data: { limit: 10, usage: 2.5 } });
+    assert.equal(or.balance.display, '$14.50');
+    assert.equal(or.windows[0].usedPercent, 25);
+
+    const gw = dom.parseOneApiBilling({ hard_limit_usd: 50 }, { total_usage: 1250 });
+    assert.equal(gw.balance.display, '$37.50');
+    assert.equal(gw.windows[0].usedPercent, 25);
+  });
+
+  it('parses Claude, Cursor, Copilot, Kimi Code, MiniMax, Z.ai, WorkBuddy, and Trae CN', () => {
+    const cld = intl.parseClaudeUsageWindows({
+      five_hour: { utilization: 34.5, resets_at: '2026-12-16T05:00:00Z' },
+      seven_day: { utilization: 12, resets_at: '2026-12-20T00:00:00Z' },
+    });
+    assert.equal(cld.length, 2);
+    assert.equal(cld[0].usedPercent, 34.5);
+
+    const cur = intl.parseCursorSummary({
+      membershipType: 'pro',
+      individualUsage: { plan: { used: 1000, limit: 2000 } },
+    });
+    assert.equal(cur.windows[0].usedPercent, 50);
+
+    const cpl = intl.parseCopilotUsage({
+      copilot_plan: 'pro',
+      quota_snapshots: { premium_interactions: { remaining: 240, entitlement: 300 } },
+    });
+    assert.equal(cpl.windows[0].usedPercent, 20);
+
+    const km = dom.parseKimiCodeUsage({ limit_5h: { total: 100, used: 30 }, limit_7d: { total: 1000, remaining: 750 } });
+    assert.equal(km.windows.length, 2);
+    assert.equal(km.windows[0].usedPercent, 30);
+    assert.equal(km.windows[1].usedPercent, 25);
+
+    const mm = dom.parseMiniMaxRemains({
+      model_remains: [{ current_interval_total_count: 100, current_interval_usage_count: 60, end_time: 1797400000000 }],
+    });
+    assert.equal(mm.windows[0].usedPercent, 40);
+
+    const zai = dom.parseZaiQuota({ data: { limits: [{ type: 'TOKENS_LIMIT', usage: 100, remaining: 70, number: 5 }] } });
+    assert.equal(zai.windows[0].title, '5 小时');
+    assert.equal(zai.windows[0].usedPercent, 30);
+
+    const wb = dom.parseWorkBuddySummary({
+      code: 0,
+      data: {
+        SubscriptionPackageName: 'Pro',
+        Packages: [{ CapacityUnit: 'credits', CycleTotalCapacity: '500', CycleRemainCapacity: '350' }],
+      },
+    });
+    assert.equal(wb.windows[0].usedPercent, 30);
+    assert.equal(wb.balance.amount, 350);
+
+    const trae = dom.parseTraeEntitlements({
+      usage_summary: { total_amount: 600, consumed_amount: 150 },
+      user_entitlement_pack_list: [{ display_desc: 'Trae Pro' }],
+    });
+    assert.equal(trae.plan, 'Trae Pro');
+    assert.equal(trae.windows[0].usedPercent, 25);
+  });
+
+  it('extracts both Cookie and User-Agent from cURL, stores secrets, and migrates accounts + layout', () => {
+    const meta = httpUtils.extractRequestMeta(
+      `curl 'https://www.workbuddy.cn/billing' -H 'user-agent: Mozilla/5.0 Chrome/136.0' -b 'sid=ok123'`
+    );
+    assert.equal(meta.cookie, 'sid=ok123');
+    assert.equal(meta.userAgent, 'Mozilla/5.0 Chrome/136.0');
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-island-v2-'));
+    try {
+      const sf = path.join(tmp, 'secrets.json');
+      const af = path.join(tmp, 'accounts.json');
+      const lf = path.join(tmp, 'gemini-cookie.txt');
+      fs.writeFileSync(lf, 'SID=legacy1; __Secure-1PSID=legacy2', 'utf8');
+
+      const accs = store.loadAccounts({ accountsFile: af, legacyCookieFile: lf, secretsFile: sf, config: store.DEFAULT_CONFIG });
+      assert.equal(accs.length, 3);
+      assert.equal(secrets.getSecret('gemini-default', sf).secret, 'SID=legacy1; __Secure-1PSID=legacy2');
+
+      secrets.setSecret('ds-1', { secret: 'sk-test-123' }, sf);
+      assert.equal(secrets.getSecret('ds-1', sf).secret, 'sk-test-123');
+      secrets.deleteSecret('ds-1', sf);
+      assert.equal(secrets.getSecret('ds-1', sf), null);
+
+      const lay = store.normalizeLayout({ columns: 2, density: 'compact', position: 'right', opacity: 120 });
+      assert.equal(lay.columns, 2);
+      assert.equal(lay.density, 'compact');
+      assert.equal(lay.position, 'right');
+      assert.equal(lay.opacity, 100);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

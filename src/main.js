@@ -16,33 +16,40 @@ const {
 const path = require('path');
 const zlib = require('zlib');
 
-const { loadConfig, saveConfig, loadCache, saveCache, DATA_DIR } = require('./store');
-const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./providers/registry');
-const { createWindowsDetector } = require('./dnd');
 const {
-  extractCookieHeader,
-  hasGoogleAuthCookie,
-  diagnoseExtractionFailure,
-  saveManualCookie,
-  clearManualCookie,
-  fetchGemini,
-} = require('./providers/gemini');
+  loadConfig,
+  saveConfig,
+  loadAccounts,
+  saveAccounts,
+  createAccountId,
+  normalizeAccount,
+  normalizeLayout,
+  loadCache,
+  saveCache,
+  DATA_DIR,
+} = require('./store');
+const { getSecret, setSecret, deleteSecret } = require('./secrets');
+const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./providers/registry');
+const { extractRequestMeta, diagnoseExtractionFailure } = require('./providers/http-utils');
+const { createWindowsDetector } = require('./dnd');
 const { UsageScheduler } = require('./scheduler');
 
-const WIN_WIDTH = 440;
-const WIN_HEIGHT = 680;
+const WIN_HEIGHT = 720;
 const POLL_MS = 55;
 const WAKE_DWELL_MS = 120;
 const COLLAPSE_DELAY_MS = 380;
 const HOTKEY = 'Alt+Shift+U';
 
 let mainWindow = null;
-let geminiSetupWindow = null;
+let centerWindow = null;
+let pendingCenterNav = null;
 let statelessSession = null;
 let tray = null;
 let scheduler = null;
+
 let config = loadConfig();
-let pluginErrors = [];
+let registry = loadProviders(USER_PLUGINS_DIR);
+let accounts = [];
 
 let islandMode = config.autoHide ? 'hidden' : 'compact';
 let islandRect = { x: 160, y: 0, width: 120, height: 6 };
@@ -58,7 +65,7 @@ let autoDndActive = false;
 let dndClearSince = 0;
 let currentTrayTone = null;
 
-// --- Pure-JS crisp anti-aliased PNG tray icon generator (zero external assets) ---
+// --- Pure-JS crisp anti-aliased PNG tray icon generator ---
 function crc32(buf) {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
@@ -92,11 +99,10 @@ function buildStatusIconPng(tone) {
 
   for (let y = 0; y < size; y++) {
     const rowStart = y * (size * 4 + 1);
-    raw[rowStart] = 0; // filter none
+    raw[rowStart] = 0;
     for (let x = 0; x < size; x++) {
       const dx = x - cx;
       const dy = y - cy;
-      // Draw a rounded Dynamic Island black capsule with colored status core
       const px = Math.max(Math.abs(dx) - 5.5, 0);
       const py = Math.abs(dy);
       const capsuleDist = Math.hypot(px, py) - 8.5;
@@ -106,11 +112,7 @@ function buildStatusIconPng(tone) {
       if (capsuleDist < 1) {
         const outerAlpha = Math.max(0, Math.min(1, 0.5 - capsuleDist));
         r = 16; g = 18; b = 26; a = Math.round(outerAlpha * 245);
-        // Subtle light rim
-        if (capsuleDist > -1.3) {
-          r = 72; g = 78; b = 96;
-        }
-        // Colored glowing core
+        if (capsuleDist > -1.3) { r = 72; g = 78; b = 96; }
         if (dotDist < 1) {
           const blend = Math.max(0, Math.min(1, 0.5 - dotDist));
           r = Math.round(r * (1 - blend) + cr * blend);
@@ -129,9 +131,8 @@ function buildStatusIconPng(tone) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
-  ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  ihdr[8] = 8;
+  ihdr[9] = 6;
 
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const idat = zlib.deflateSync(raw);
@@ -139,37 +140,7 @@ function buildStatusIconPng(tone) {
   return nativeImage.createFromBuffer(png, { scaleFactor: 2 });
 }
 
-// --- Native Gemini cookie setup dialog (avoids Google blocking embedded Electron login) ---
-function openGeminiSetupWindow() {
-  if (geminiSetupWindow && !geminiSetupWindow.isDestroyed()) {
-    geminiSetupWindow.focus();
-    return;
-  }
-
-  geminiSetupWindow = new BrowserWindow({
-    width: 550,
-    height: 500,
-    title: '配置 Gemini 用量凭证',
-    autoHideMenuBar: true,
-    resizable: true,
-    backgroundColor: '#0d0f15',
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false,
-    },
-  });
-
-  geminiSetupWindow.on('closed', () => {
-    geminiSetupWindow = null;
-  });
-
-  geminiSetupWindow.loadFile(path.join(__dirname, 'renderer', 'gemini-setup.html'));
-}
-
-// --- Network helper (uses an isolated stateless Electron session with credentials:'omit'
-// so Windows system proxy works AND Chromium's cookie jar never overwrites explicit Cookie headers) ---
+// --- Isolated stateless network fetch (respects Windows system proxy, never overwrites explicit Cookie) ---
 function getStatelessSession() {
   if (!statelessSession) {
     statelessSession = session.fromPartition('stateless-fetch');
@@ -192,13 +163,26 @@ async function proxiedFetch(url, options = {}) {
   }
 }
 
-// --- Positioning & click-through ---
+// --- Dynamic Island Geometry & Custom Layout ---
+function currentWindowWidth() {
+  return config.layout?.columns === 2 ? 700 : 440;
+}
+
 function positionWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const display = screen.getPrimaryDisplay();
-  const x = display.bounds.x + Math.round((display.bounds.width - WIN_WIDTH) / 2);
+  const winW = currentWindowWidth();
+  const pos = config.layout?.position || 'center';
+  let x;
+  if (pos === 'left') {
+    x = display.bounds.x + 28;
+  } else if (pos === 'right') {
+    x = display.bounds.x + display.bounds.width - winW - 28;
+  } else {
+    x = display.bounds.x + Math.round((display.bounds.width - winW) / 2);
+  }
   const y = display.bounds.y;
-  mainWindow.setBounds({ x, y, width: WIN_WIDTH, height: WIN_HEIGHT });
+  mainWindow.setBounds({ x, y, width: winW, height: WIN_HEIGHT });
 }
 
 function setClickThrough(ignore) {
@@ -218,12 +202,13 @@ function setIslandMode(nextMode) {
   if (nextMode === 'hidden') {
     setClickThrough(true);
   } else if (nextMode === 'expanded') {
-    expandGraceUntil = Date.now() + 350;
-    // Pre-seed expanded hit area while CSS spring animation starts.
+    expandGraceUntil = Date.now() + 360;
+    const winW = currentWindowWidth();
+    const cardW = config.layout?.columns === 2 ? 656 : 396;
     islandRect = {
-      x: Math.round((WIN_WIDTH - 392) / 2),
+      x: Math.round((winW - cardW) / 2),
       y: 6,
-      width: 392,
+      width: cardW,
       height: Math.max(islandRect.height || 0, 220),
     };
   }
@@ -278,7 +263,6 @@ function startDndWatcher() {
         updateTray();
       }
     } else if (autoDndActive) {
-      // Brief settle so quick Alt-Tab transitions don't flicker the island
       if (!dndClearSince) dndClearSince = now;
       if (now - dndClearSince >= 700) {
         autoDndActive = false;
@@ -300,7 +284,6 @@ function peekIsland(durationMs = 4500) {
 
 function toggleIsland() {
   if (isDndActive()) {
-    // Pressing hotkey or clicking tray while in manual DND exits manual DND so user can see usage
     if (config.manualDnd) {
       applyConfigPatch({ manualDnd: false });
       peekIsland(6000);
@@ -309,9 +292,7 @@ function toggleIsland() {
   }
   if (islandMode === 'expanded') {
     peekUntil = 0;
-    if (config.pinned) {
-      applyConfigPatch({ pinned: false });
-    }
+    if (config.pinned) applyConfigPatch({ pinned: false });
     setIslandMode(idleMode());
   } else {
     peekIsland(6000);
@@ -327,6 +308,7 @@ function startCursorWatcher() {
     const lx = pt.x - bounds.x;
     const ly = pt.y - bounds.y;
     const now = Date.now();
+    const winW = bounds.width;
 
     const pad = islandMode === 'expanded' ? 8 : 4;
     const inRect =
@@ -338,7 +320,7 @@ function startCursorWatcher() {
 
     if (islandMode === 'hidden') {
       setClickThrough(true);
-      const inWakeZone = lx >= WIN_WIDTH / 2 - 86 && lx <= WIN_WIDTH / 2 + 86 && ly >= -2 && ly <= 8;
+      const inWakeZone = lx >= winW / 2 - 86 && lx <= winW / 2 + 86 && ly >= -2 && ly <= 8;
       if (inWakeZone) {
         if (!dwellStart) dwellStart = now;
         if (now - dwellStart >= WAKE_DWELL_MS) {
@@ -366,7 +348,6 @@ function startCursorWatcher() {
       return;
     }
 
-    // Expanded state
     if (now < expandGraceUntil) {
       setClickThrough(!inRect);
       return;
@@ -380,9 +361,7 @@ function startCursorWatcher() {
       return;
     }
 
-    if (config.pinned || now < peekUntil) {
-      return;
-    }
+    if (config.pinned || now < peekUntil) return;
 
     if (!collapseTimer) {
       collapseTimer = setTimeout(() => {
@@ -393,7 +372,123 @@ function startCursorWatcher() {
   }, POLL_MS);
 }
 
-// --- Overall tone & Tray ---
+// --- Account & Layout Center Window ---
+function openAccountCenter(opts = {}) {
+  if (centerWindow && !centerWindow.isDestroyed()) {
+    centerWindow.focus();
+    centerWindow.webContents.send('center:navigate', opts);
+    return;
+  }
+
+  pendingCenterNav = opts;
+  centerWindow = new BrowserWindow({
+    width: 920,
+    height: 620,
+    minWidth: 780,
+    minHeight: 520,
+    title: '账号与排版中心 - AI 用量灵动岛',
+    autoHideMenuBar: true,
+    backgroundColor: '#0b0d12',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  centerWindow.webContents.on('console-message', (event) => {
+    if (event.level === 'warning' || event.level === 'error' || event.level >= 2) {
+      process.stderr.write(`[center:${event.level}] ${event.message} (${event.sourceId}:${event.lineNumber})\n`);
+    }
+  });
+
+  centerWindow.on('closed', () => {
+    centerWindow = null;
+    pendingCenterNav = null;
+  });
+
+  centerWindow.loadFile(path.join(__dirname, 'renderer', 'accounts.html'));
+}
+
+// --- Account Validation & Secret Resolution ---
+function resolveDraftCredentials(provider, draft) {
+  const authMode = draft.authMode || provider.authModes[0]?.id || 'auto';
+  const modeMeta = provider.authModes.find((m) => m.id === authMode) || provider.authModes[0];
+  const rawInput = String(draft.secretInput || '').trim();
+
+  if (authMode === 'local' || authMode === 'auto') {
+    return { ok: true, secretObj: null, hasNewSecret: false };
+  }
+
+  if (!rawInput && draft.id) {
+    const existing = getSecret(draft.id);
+    if (existing && existing.secret) {
+      return { ok: true, secretObj: existing, hasNewSecret: false };
+    }
+  }
+
+  if (authMode === 'cookie') {
+    const meta = extractRequestMeta(rawInput);
+    if (!meta.cookie) {
+      return { ok: false, error: diagnoseExtractionFailure(rawInput) };
+    }
+    if (typeof modeMeta?.validateCookie === 'function' && !modeMeta.validateCookie(meta.cookie)) {
+      return { ok: false, error: modeMeta.missingCookieMsg || 'Cookie 中缺少必需的登录字段' };
+    }
+    return {
+      ok: true,
+      secretObj: { secret: meta.cookie, userAgent: meta.userAgent || '' },
+      hasNewSecret: true,
+    };
+  }
+
+  if (!rawInput) {
+    return { ok: false, error: '请填写 API Key / Token' };
+  }
+  return {
+    ok: true,
+    secretObj: { secret: rawInput, userAgent: '' },
+    hasNewSecret: true,
+  };
+}
+
+async function runAccountTest(draft) {
+  const provider = registry.byId.get(draft.providerId);
+  if (!provider) return { ok: false, error: `未知服务类型：${draft.providerId}` };
+
+  const creds = resolveDraftCredentials(provider, draft);
+  if (!creds.ok) return { ok: false, error: creds.error };
+
+  const tempAccount = normalizeAccount({
+    id: draft.id || `test-${draft.providerId}`,
+    providerId: draft.providerId,
+    label: draft.label || provider.name,
+    region: draft.region || '',
+    authMode: draft.authMode || provider.authModes[0]?.id || 'auto',
+    baseUrl: draft.baseUrl || '',
+    localPath: draft.localPath || '',
+    enabled: true,
+    pinned: Boolean(draft.pinned),
+  });
+
+  try {
+    const res = await provider.fetch({
+      fetch: proxiedFetch,
+      config,
+      account: tempAccount,
+      secret: creds.secretObj,
+    });
+    if (!res.ok) {
+      return { ok: false, error: res.error || '验证未通过', hint: res.hint || '' };
+    }
+    return { ok: true, plan: res.plan, balance: res.balance, windows: res.windows, creds };
+  } catch (err) {
+    return { ok: false, error: err?.message || '请求失败' };
+  }
+}
+
+// --- Overall Tone, Tray & Broadcast ---
 function computeToneAndTooltip(payload) {
   let maxUsed = -1;
   const dndTag = isDndActive() ? '（免打扰中）' : '';
@@ -401,22 +496,25 @@ function computeToneAndTooltip(payload) {
   for (const p of payload.providers || []) {
     if (!p.enabled) continue;
     const snap = p.snapshot;
-    if (snap?.ok && Array.isArray(snap.windows) && snap.windows.length > 0) {
-      const summary = snap.windows
-        .slice(0, 2)
-        .map((w) => {
+    if (snap?.ok) {
+      const parts = [];
+      if (snap.balance?.short) parts.push(snap.balance.short);
+      if (Array.isArray(snap.windows) && snap.windows.length > 0) {
+        for (const w of snap.windows.slice(0, 2)) {
           if (w.usedPercent > maxUsed) maxUsed = w.usedPercent;
-          return `${w.title} ${Math.round(w.usedPercent)}%`;
-        })
-        .join(' · ');
-      lines.push(`${p.name}: ${summary}`);
+          parts.push(`${w.title} ${Math.round(w.usedPercent)}%`);
+        }
+      }
+      lines.push(`${p.name}: ${parts.join(' · ') || '在线'}`);
     } else if (snap?.error) {
       lines.push(`${p.name}: ${snap.error}`);
     } else {
       lines.push(`${p.name}: 同步中…`);
     }
   }
-  const tone = maxUsed < 0 ? 'idle' : maxUsed >= 85 ? 'danger' : maxUsed >= 60 ? 'warn' : 'ok';
+  const tone = maxUsed < 0
+    ? ((payload.providers || []).some((p) => p.enabled && p.snapshot?.ok) ? 'ok' : 'idle')
+    : maxUsed >= 85 ? 'danger' : maxUsed >= 60 ? 'warn' : 'ok';
   return { tone, tooltip: lines.join('\n') };
 }
 
@@ -442,6 +540,9 @@ function rebuildTrayMenu() {
   const menu = Menu.buildFromTemplate([
     { label: `展开 / 收起灵动岛 (${HOTKEY})`, click: () => toggleIsland() },
     { label: '立即刷新全部', click: () => scheduler.refreshAll({ manual: true }) },
+    { type: 'separator' },
+    { label: '添加 / 管理账号…', click: () => openAccountCenter({ tab: 'add' }) },
+    { label: '灵动岛自定义排版…', click: () => openAccountCenter({ tab: 'layout' }) },
     { type: 'separator' },
     {
       label: '自动隐藏模式',
@@ -483,15 +584,6 @@ function rebuildTrayMenu() {
       click: (item) => applyConfigPatch({ autoStart: item.checked }),
     },
     { type: 'separator' },
-    { label: '配置 Gemini 凭证…', click: () => openGeminiSetupWindow() },
-    {
-      label: '清除 Gemini 凭证',
-      click: () => {
-        clearManualCookie();
-        scheduler.refreshProvider('gemini', { manual: true });
-      },
-    },
-    { type: 'separator' },
     { label: '打开插件目录', click: () => shell.openPath(ensurePluginsDir()) },
     { label: '重新加载插件', click: () => reloadAllPlugins() },
     { label: '打开配置目录', click: () => shell.openPath(DATA_DIR) },
@@ -514,7 +606,7 @@ function applyAutoStart(enabled) {
       });
     }
   } catch {
-    // Ignore on platforms/environments where login items are unsupported.
+    // Ignore on unsupported environments.
   }
 }
 
@@ -522,18 +614,22 @@ function applyConfigPatch(patch) {
   const prevAutoHide = config.autoHide;
   const prevPinned = config.pinned;
   const prevAutoStart = config.autoStart;
+  const prevCols = config.layout?.columns;
+  const prevPos = config.layout?.position;
 
   config = {
     ...config,
     ...patch,
-    enabledProviders: patch.enabledProviders
-      ? { ...config.enabledProviders, ...patch.enabledProviders }
-      : config.enabledProviders,
+    layout: patch.layout
+      ? normalizeLayout({ ...(config.layout || {}), ...patch.layout })
+      : config.layout,
   };
   saveConfig(config);
 
-  if (config.autoStart !== prevAutoStart) {
-    applyAutoStart(config.autoStart);
+  if (config.autoStart !== prevAutoStart) applyAutoStart(config.autoStart);
+
+  if (config.layout?.columns !== prevCols || config.layout?.position !== prevPos) {
+    positionWindow();
   }
 
   if (config.pinned && !prevPinned) {
@@ -551,25 +647,39 @@ function applyConfigPatch(patch) {
   rebuildTrayMenu();
 }
 
-function reloadAllPlugins() {
-  const loaded = loadProviders(USER_PLUGINS_DIR);
-  pluginErrors = loaded.errors;
-  scheduler.setProviders(loaded.providers, loadCache());
-  broadcastUpdate(scheduler.getPayload());
-  return { count: loaded.providers.length, errors: pluginErrors };
+function buildFullPayload(schedulerPayload) {
+  return {
+    ...(schedulerPayload || scheduler.getPayload()),
+    catalog: registry.catalog,
+    categories: registry.categories,
+    pluginErrors: registry.errors,
+    mode: islandMode,
+  };
 }
 
-function broadcastUpdate(payload) {
-  const full = { ...payload, pluginErrors, mode: islandMode };
+function broadcastUpdate(schedulerPayload) {
+  const full = buildFullPayload(schedulerPayload);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('usage:update', full);
+  }
+  if (centerWindow && !centerWindow.isDestroyed()) {
+    centerWindow.webContents.send('usage:update', full);
   }
   updateTray(full);
 }
 
+function reloadAllPlugins() {
+  registry = loadProviders(USER_PLUGINS_DIR);
+  accounts = loadAccounts({ config, customProviders: registry.providers });
+  scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+  broadcastUpdate(scheduler.getPayload());
+  return { count: registry.providers.length, errors: registry.errors };
+}
+
 function createWindow() {
+  const winW = currentWindowWidth();
   mainWindow = new BrowserWindow({
-    width: WIN_WIDTH,
+    width: winW,
     height: WIN_HEIGHT,
     frame: false,
     transparent: true,
@@ -613,31 +723,126 @@ function createWindow() {
     } else if (config.pinned) {
       setIslandMode('expanded');
     } else {
-      // Briefly peek on launch so the user sees it alive, then auto-hide smoothly.
       peekIsland(4200);
     }
   });
 }
 
 function setupIpc() {
-  ipcMain.handle('island:get-state', () => ({
-    ...scheduler.getPayload(),
-    pluginErrors,
-    mode: islandMode,
-  }));
+  ipcMain.handle('island:get-state', (event) => {
+    const payload = buildFullPayload(scheduler.getPayload());
+    if (centerWindow && !centerWindow.isDestroyed() && event.sender === centerWindow.webContents && pendingCenterNav) {
+      payload.initialNav = pendingCenterNav;
+      pendingCenterNav = null;
+    }
+    return payload;
+  });
 
   ipcMain.handle('island:refresh-all', () => scheduler.refreshAll({ manual: true }));
-  ipcMain.handle('island:refresh-provider', (_e, id) => scheduler.refreshProvider(id, { manual: true }));
+  ipcMain.handle('island:refresh-provider', (_e, accountId) => scheduler.refreshAccount(accountId, { manual: true }));
   ipcMain.handle('island:update-config', (_e, patch) => {
     applyConfigPatch(patch || {});
     return config;
   });
+  ipcMain.handle('island:open-account-center', (_e, opts) => {
+    openAccountCenter(opts || {});
+    return true;
+  });
+
+  ipcMain.handle('island:test-account', (_e, draft) => runAccountTest(draft || {}));
+
+  ipcMain.handle('island:save-account', async (_e, draft = {}) => {
+    const provider = registry.byId.get(draft.providerId);
+    if (!provider) return { ok: false, error: `未知服务：${draft.providerId}` };
+
+    const authMode = draft.authMode || provider.authModes[0]?.id || 'auto';
+    const creds = resolveDraftCredentials(provider, draft);
+    if (!creds.ok) return { ok: false, error: creds.error };
+
+    let preview = null;
+    if (authMode === 'api-key' || authMode === 'cookie') {
+      const check = await runAccountTest(draft);
+      if (!check.ok) return { ok: false, error: check.error };
+      preview = { plan: check.plan, balance: check.balance, windows: check.windows };
+    }
+
+    const isEdit = Boolean(draft.id && accounts.some((a) => a.id === draft.id));
+    const accountId = isEdit ? draft.id : createAccountId(provider.id);
+    const updatedAcc = normalizeAccount({
+      id: accountId,
+      providerId: provider.id,
+      label: (draft.label || '').trim() || provider.name,
+      region: draft.region || '',
+      authMode,
+      baseUrl: draft.baseUrl || '',
+      localPath: draft.localPath || '',
+      enabled: true,
+      pinned: Boolean(draft.pinned),
+    });
+
+    if (creds.hasNewSecret && creds.secretObj) {
+      setSecret(accountId, creds.secretObj);
+    }
+
+    if (isEdit) {
+      accounts = accounts.map((a) => (a.id === accountId ? { ...a, ...updatedAcc, enabled: a.enabled } : a));
+    } else {
+      accounts = [...accounts, updatedAcc];
+    }
+    saveAccounts(accounts);
+    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+    await scheduler.refreshAccount(accountId, { manual: true });
+    peekIsland(5000);
+    return { ok: true, id: accountId, preview };
+  });
+
+  ipcMain.handle('island:delete-account', (_e, accountId) => {
+    accounts = accounts.filter((a) => a.id !== accountId);
+    saveAccounts(accounts);
+    deleteSecret(accountId);
+    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+    return true;
+  });
+
+  ipcMain.handle('island:reorder-accounts', (_e, orderedIds) => {
+    if (!Array.isArray(orderedIds)) return false;
+    const byId = new Map(accounts.map((a) => [a.id, a]));
+    const next = [];
+    for (const id of orderedIds) {
+      if (byId.has(id)) {
+        next.push(byId.get(id));
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) next.push(rest);
+    accounts = next;
+    saveAccounts(accounts);
+    // Switch out of category grouping automatically if user manually drags to reorder
+    if (config.layout?.groupByCategory) {
+      config = { ...config, layout: normalizeLayout({ ...config.layout, groupByCategory: false }) };
+      saveConfig(config);
+    }
+    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+    return true;
+  });
+
+  ipcMain.handle('island:update-account-meta', async (_e, accountId, patch = {}) => {
+    let reEnabled = false;
+    accounts = accounts.map((a) => {
+      if (a.id !== accountId) return a;
+      if (patch.enabled === true && a.enabled === false) reEnabled = true;
+      return normalizeAccount({ ...a, ...patch, id: a.id, providerId: a.providerId });
+    });
+    saveAccounts(accounts);
+    scheduler.setProvidersAndAccounts(registry.providers, accounts, loadCache());
+    if (reEnabled) await scheduler.refreshAccount(accountId, { manual: true });
+    return true;
+  });
+
   ipcMain.handle('island:reload-plugins', () => reloadAllPlugins());
   ipcMain.handle('island:open-plugins-dir', () => shell.openPath(ensurePluginsDir()));
   ipcMain.handle('island:open-external', (_e, url) => {
-    if (typeof url === 'string' && /^https:\/\//i.test(url)) {
-      return shell.openExternal(url);
-    }
+    if (typeof url === 'string' && /^https:\/\//i.test(url)) return shell.openExternal(url);
     return false;
   });
   ipcMain.handle('island:copy-text', (_e, text) => {
@@ -663,40 +868,6 @@ function setupIpc() {
     return snippet;
   });
 
-  ipcMain.handle('island:open-gemini-setup', () => {
-    openGeminiSetupWindow();
-    return true;
-  });
-  ipcMain.handle('island:save-gemini-cookie', async (_e, rawInput) => {
-    const cookie = extractCookieHeader(rawInput);
-    if (!cookie) {
-      return { ok: false, error: diagnoseExtractionFailure(rawInput) };
-    }
-    if (!hasGoogleAuthCookie(cookie)) {
-      return {
-        ok: false,
-        error: '提取到的 Cookie 中缺少 Google 登录态（SID / __Secure-1PSID），请确认在 Network 面板选择的是 gemini.google.com 下的 usage 或 executeQuery 请求。',
-      };
-    }
-    try {
-      const check = await fetchGemini({ fetch: proxiedFetch, config, cookieOverride: cookie });
-      if (!check.ok) {
-        return { ok: false, error: check.error || 'Gemini 凭证无效或已过期' };
-      }
-      saveManualCookie(cookie);
-      if (scheduler) await scheduler.refreshProvider('gemini', { manual: true });
-      peekIsland(5000);
-      return { ok: true, plan: check.plan, windows: check.windows };
-    } catch (err) {
-      return { ok: false, error: err?.message || '验证失败' };
-    }
-  });
-  ipcMain.handle('island:clear-gemini-cookie', async () => {
-    clearManualCookie();
-    if (scheduler) await scheduler.refreshProvider('gemini', { manual: true });
-    return true;
-  });
-
   ipcMain.on('island:rect', (_e, rect) => {
     if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
       islandRect = rect;
@@ -704,7 +875,9 @@ function setupIpc() {
   });
 
   ipcMain.on('island:request-state', (_e, mode) => {
-    if (mode === 'expanded' || mode === 'compact' || mode === 'hidden') {
+    if (mode === 'expanded') {
+      peekIsland(5500);
+    } else if (mode === 'compact' || mode === 'hidden') {
       setIslandMode(mode);
     }
   });
@@ -720,13 +893,15 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
-    const loaded = loadProviders(USER_PLUGINS_DIR);
-    pluginErrors = loaded.errors;
+    registry = loadProviders(USER_PLUGINS_DIR);
+    accounts = loadAccounts({ config, customProviders: registry.providers });
 
     scheduler = new UsageScheduler({
-      providers: loaded.providers,
+      providers: registry.providers,
+      accounts,
       config,
       fetchFn: proxiedFetch,
+      getSecret,
       cache: loadCache(),
       onSaveCache: saveCache,
     });
@@ -768,7 +943,6 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', (e) => {
-    // Stay resident in system tray.
     e.preventDefault();
   });
 }

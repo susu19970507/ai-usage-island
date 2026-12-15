@@ -381,7 +381,7 @@ function classifyCliError(err) {
 
 async function fetchAntigravity(ctx = {}) {
   const base = { id: 'antigravity', name: 'Antigravity', shortName: 'AGY', accent: '#4285f4' };
-  const located = locateAgyBinary(ctx.config?.antigravityCliPath);
+  const located = locateAgyBinary(ctx.account?.localPath || ctx.config?.antigravityCliPath);
 
   if (located.overrideError) {
     return {
@@ -466,6 +466,13 @@ module.exports = {
   name: 'Antigravity',
   shortName: 'AGY',
   accent: '#4285f4',
+  category: 'international',
+  metricType: 'quota',
+  description: 'Google Antigravity 官方 CLI（Gemini 与 Claude/GPT 额度）',
+  authModes: [
+    { id: 'local', label: '官方 agy CLI / statusLine', placeholder: '留空自动定位 agy.exe，也可手动指定路径' },
+  ],
+  docsUrl: DOCS_URL,
   enabledByDefault: true,
   fetch: fetchAntigravity,
   fetchAntigravity,

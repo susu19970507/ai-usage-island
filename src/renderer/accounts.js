@@ -1,0 +1,581 @@
+'use strict';
+
+const state = {
+  tab: 'add',
+  category: 'all',
+  query: '',
+  catalog: [],
+  categories: [],
+  providers: [], // account states from scheduler
+  config: {},
+  selectedProviderId: null,
+  editingAccountId: null,
+  currentAuthMode: '',
+};
+
+const navButtons = document.querySelectorAll('.nav-item');
+const tabPanels = {
+  add: document.getElementById('tab-add'),
+  accounts: document.getElementById('tab-accounts'),
+  layout: document.getElementById('tab-layout'),
+};
+
+const countCatalogEl = document.getElementById('count-catalog');
+const countAccountsEl = document.getElementById('count-accounts');
+const searchInput = document.getElementById('catalog-search');
+const categoryBar = document.getElementById('category-bar');
+const catalogGrid = document.getElementById('catalog-grid');
+
+const emptyPane = document.getElementById('empty-pane');
+const formEl = document.getElementById('account-form');
+const formBadge = document.getElementById('form-badge');
+const formTitle = document.getElementById('form-title');
+const formDesc = document.getElementById('form-desc');
+const btnCancelEdit = document.getElementById('btn-cancel-edit');
+
+const fLabel = document.getElementById('f-label');
+const wrapRegion = document.getElementById('wrap-region');
+const fRegion = document.getElementById('f-region');
+const wrapAuthMode = document.getElementById('wrap-authmode');
+const fAuthModeGroup = document.getElementById('f-authmode-group');
+const wrapBaseUrl = document.getElementById('wrap-baseurl');
+const fBaseUrl = document.getElementById('f-baseurl');
+const wrapLocalPath = document.getElementById('wrap-localpath');
+const fLocalPath = document.getElementById('f-localpath');
+const wrapApiKey = document.getElementById('wrap-apikey');
+const fApiKey = document.getElementById('f-apikey');
+const btnOpenKeyPage = document.getElementById('btn-open-key-page');
+const hintKeepSecret = document.getElementById('hint-keep-secret');
+const wrapCookie = document.getElementById('wrap-cookie');
+const fCookie = document.getElementById('f-cookie');
+const cookieGuide = document.getElementById('cookie-guide');
+const btnOpenCookiePage = document.getElementById('btn-open-cookie-page');
+const btnPasteCookie = document.getElementById('btn-paste-cookie');
+const hintKeepCookie = document.getElementById('hint-keep-cookie');
+const fPinned = document.getElementById('f-pinned');
+const testBox = document.getElementById('test-box');
+const btnTest = document.getElementById('btn-test');
+const btnSave = document.getElementById('btn-save');
+
+const accountListEl = document.getElementById('account-list');
+
+// Layout controls
+const layColumns = document.getElementById('lay-columns');
+const layDensity = document.getElementById('lay-density');
+const layPosition = document.getElementById('lay-position');
+const layGroup = document.getElementById('lay-group');
+const layOpacity = document.getElementById('lay-opacity');
+const valOpacity = document.getElementById('val-opacity');
+const layCompactMax = document.getElementById('lay-compact-max');
+const valCompactMax = document.getElementById('val-compact-max');
+const layShowBalance = document.getElementById('lay-show-balance');
+const cfgAutohide = document.getElementById('cfg-autohide');
+const cfgGameDnd = document.getElementById('cfg-gamednd');
+const cfgAutostart = document.getElementById('cfg-autostart');
+const cfgInterval = document.getElementById('cfg-interval');
+
+let dragAccountId = null;
+
+function esc(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getProviderMeta(id) {
+  return state.catalog.find((p) => p.id === id) || null;
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  navButtons.forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  Object.entries(tabPanels).forEach(([k, el]) => el.classList.toggle('active', k === tab));
+}
+
+function setTestBox(kind, text) {
+  if (!text) {
+    testBox.className = 'test-box hidden';
+    testBox.textContent = '';
+    return;
+  }
+  testBox.className = `test-box ${kind}`;
+  testBox.textContent = text;
+}
+
+function renderCategories() {
+  categoryBar.innerHTML = state.categories
+    .map((c) => `<button type="button" class="cat-pill ${state.category === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">${esc(c.label)}</button>`)
+    .join('');
+}
+
+function renderCatalog() {
+  const q = state.query.trim().toLowerCase();
+  const countByProvider = new Map();
+  for (const acc of state.providers) {
+    countByProvider.set(acc.providerId, (countByProvider.get(acc.providerId) || 0) + 1);
+  }
+
+  const filtered = state.catalog.filter((p) => {
+    if (state.category !== 'all' && p.category !== state.category) return false;
+    if (q) {
+      const hay = `${p.name} ${p.id} ${p.shortName} ${p.description}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  catalogGrid.innerHTML = filtered
+    .map((p) => {
+      const cnt = countByProvider.get(p.id) || 0;
+      const modeTag = p.authModes[0]?.id === 'cookie'
+        ? '浏览器 cURL'
+        : p.authModes[0]?.id === 'api-key'
+          ? 'API Key'
+          : '本地自动';
+      const metricTag = p.metricType === 'balance' ? '余额/积分' : p.metricType === 'hybrid' ? '额度+余额' : '周期额度';
+      return `
+        <button type="button" class="cat-card ${state.selectedProviderId === p.id ? 'selected' : ''}" data-provider="${esc(p.id)}">
+          <div class="cat-card-top">
+            <span class="badge-sm" style="background:${esc(p.accent)}">${esc(p.shortName)}</span>
+            <span class="cat-card-name">${esc(p.name)}</span>
+          </div>
+          <div class="cat-card-desc">${esc(p.description || '')}</div>
+          <div class="cat-card-tags">
+            <span class="mini-tag">${esc(modeTag)}</span>
+            <span class="mini-tag">${esc(metricTag)}</span>
+            ${cnt > 0 ? `<span class="mini-tag added">已绑 ${cnt}</span>` : ''}
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function applyAuthModeFields(provider, authModeId) {
+  state.currentAuthMode = authModeId;
+  const modeObj = provider.authModes.find((m) => m.id === authModeId) || provider.authModes[0];
+  const editing = Boolean(state.editingAccountId);
+
+  fAuthModeGroup.querySelectorAll('.seg-pill').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === modeObj.id);
+  });
+
+  wrapBaseUrl.classList.toggle('hidden', !provider.requiresBaseUrl);
+  if (provider.requiresBaseUrl) {
+    fBaseUrl.placeholder = provider.baseUrlPlaceholder || 'https://example.com';
+  }
+
+  wrapLocalPath.classList.toggle('hidden', modeObj.id !== 'local');
+  if (modeObj.id === 'local') {
+    fLocalPath.placeholder = modeObj.placeholder || '留空自动检测默认路径';
+  }
+
+  wrapApiKey.classList.toggle('hidden', modeObj.id !== 'api-key');
+  if (modeObj.id === 'api-key') {
+    fApiKey.placeholder = modeObj.placeholder || '粘贴 API Key / Token';
+    btnOpenKeyPage.classList.toggle('hidden', !modeObj.dashboardUrl);
+    btnOpenKeyPage.dataset.url = modeObj.dashboardUrl || '';
+    hintKeepSecret.classList.toggle('hidden', !editing);
+  }
+
+  wrapCookie.classList.toggle('hidden', modeObj.id !== 'cookie');
+  if (modeObj.id === 'cookie') {
+    btnOpenCookiePage.dataset.url = modeObj.dashboardUrl || provider.docsUrl || '';
+    cookieGuide.textContent = modeObj.filterHint || '打开页面按 F12 → Network → 刷新 → 右键主请求 Copy as cURL，然后点「从剪贴板粘贴」。';
+    hintKeepCookie.classList.toggle('hidden', !editing);
+  }
+}
+
+function openFormForProvider(providerId, existingAccount = null) {
+  const provider = getProviderMeta(providerId);
+  if (!provider) return;
+
+  state.selectedProviderId = provider.id;
+  state.editingAccountId = existingAccount ? existingAccount.id : null;
+
+  emptyPane.classList.add('hidden');
+  formEl.classList.remove('hidden');
+  btnCancelEdit.classList.toggle('hidden', !existingAccount);
+
+  formBadge.style.background = provider.accent;
+  formBadge.textContent = provider.shortName;
+  formTitle.textContent = existingAccount ? `编辑 ${existingAccount.name}` : `添加 ${provider.name}`;
+  formDesc.textContent = provider.description || '';
+
+  fLabel.value = existingAccount ? existingAccount.name : provider.name;
+  fBaseUrl.value = existingAccount ? existingAccount.baseUrl || '' : '';
+  fLocalPath.value = existingAccount ? existingAccount.localPath || '' : '';
+  fApiKey.value = '';
+  fCookie.value = '';
+  fPinned.checked = existingAccount ? Boolean(existingAccount.pinned) : state.providers.length < 3;
+
+  // Regions
+  if (provider.regions && provider.regions.length > 0) {
+    wrapRegion.classList.remove('hidden');
+    fRegion.innerHTML = provider.regions
+      .map((r) => `<option value="${esc(r.id)}">${esc(r.label)}</option>`)
+      .join('');
+    fRegion.value = existingAccount?.region || provider.regions[0].id;
+  } else {
+    wrapRegion.classList.add('hidden');
+    fRegion.innerHTML = '';
+  }
+
+  // Auth modes
+  if (provider.authModes.length > 1) {
+    wrapAuthMode.classList.remove('hidden');
+    fAuthModeGroup.innerHTML = provider.authModes
+      .map((m) => `<button type="button" class="seg-pill" data-mode="${esc(m.id)}">${esc(m.label)}</button>`)
+      .join('');
+  } else {
+    wrapAuthMode.classList.add('hidden');
+    fAuthModeGroup.innerHTML = '';
+  }
+
+  const initialMode =
+    (existingAccount && provider.authModes.some((m) => m.id === existingAccount.authMode) && existingAccount.authMode) ||
+    provider.authModes[0].id;
+  applyAuthModeFields(provider, initialMode);
+
+  btnSave.textContent = existingAccount ? '保存修改' : '验证并添加';
+  setTestBox('', '');
+  renderCatalog();
+}
+
+function buildDraft() {
+  const provider = getProviderMeta(state.selectedProviderId);
+  const authMode = state.currentAuthMode || provider?.authModes?.[0]?.id || 'auto';
+  const secretInput = authMode === 'cookie' ? fCookie.value : authMode === 'api-key' ? fApiKey.value : '';
+  return {
+    id: state.editingAccountId || undefined,
+    providerId: state.selectedProviderId,
+    label: fLabel.value.trim() || provider?.name || state.selectedProviderId,
+    region: !wrapRegion.classList.contains('hidden') ? fRegion.value : '',
+    authMode,
+    baseUrl: fBaseUrl.value.trim(),
+    localPath: fLocalPath.value.trim(),
+    pinned: fPinned.checked,
+    secretInput: secretInput.trim(),
+  };
+}
+
+function formatPreviewSummary(res) {
+  const parts = [];
+  if (res.plan) parts.push(`[${res.plan}]`);
+  if (res.balance?.display) parts.push(res.balance.display);
+  if (Array.isArray(res.windows) && res.windows.length > 0) {
+    parts.push(res.windows.map((w) => `${w.title} ${Math.round(w.usedPercent)}%`).join(' · '));
+  }
+  return parts.join(' ') || '连接成功';
+}
+
+function summarizeAccountState(acc) {
+  const snap = acc.snapshot;
+  if (acc.loading) return { cls: '', text: '正在刷新…' };
+  if (!snap) return { cls: '', text: '等待同步' };
+  if (snap.ok) {
+    return { cls: 'ok', text: formatPreviewSummary(snap) };
+  }
+  return { cls: 'err', text: snap.error || '未配置或需要更新凭证' };
+}
+
+function renderAccountList() {
+  if (state.providers.length === 0) {
+    accountListEl.innerHTML = `<div class="empty-pane"><div class="empty-title">暂无已添加账号</div><div class="empty-desc">点击右上角「+ 添加账号」接入你的第一个 AI 客户端</div></div>`;
+    return;
+  }
+
+  accountListEl.innerHTML = state.providers
+    .map((acc, idx) => {
+      const st = summarizeAccountState(acc);
+      return `
+        <div class="acct-row" draggable="true" data-id="${esc(acc.id)}">
+          <span class="drag-handle" title="拖拽调整顺序">⋮⋮</span>
+          <span class="badge-sm" style="background:${esc(acc.accent)}">${esc(acc.shortName)}</span>
+          <div class="acct-info">
+            <div class="acct-name-line">
+              <span class="acct-name">${esc(acc.name)}</span>
+              <span class="mini-tag">${esc(acc.providerName || acc.providerId)}</span>
+              ${acc.region ? `<span class="mini-tag">${esc(acc.region)}</span>` : ''}
+            </div>
+            <div class="acct-status ${st.cls}">${esc(st.text)}</div>
+          </div>
+          <div class="acct-controls">
+            <button type="button" class="ctrl-btn" data-act="up" data-idx="${idx}" title="上移" ${idx === 0 ? 'disabled' : ''}>↑</button>
+            <button type="button" class="ctrl-btn" data-act="down" data-idx="${idx}" title="下移" ${idx === state.providers.length - 1 ? 'disabled' : ''}>↓</button>
+            <button type="button" class="ctrl-btn ${acc.pinned ? 'active' : ''}" data-act="pin" data-id="${esc(acc.id)}" title="置顶到顶部胶囊">★</button>
+            <button type="button" class="ctrl-btn ${acc.enabled ? 'on' : ''}" data-act="toggle" data-id="${esc(acc.id)}">${acc.enabled ? '已启用' : '已停用'}</button>
+            <button type="button" class="ctrl-btn" data-act="edit" data-id="${esc(acc.id)}">编辑</button>
+            <button type="button" class="ctrl-btn danger" data-act="delete" data-id="${esc(acc.id)}">删除</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function renderLayoutPanel() {
+  const lay = state.config.layout || {};
+  layColumns.querySelectorAll('.seg-pill').forEach((b) => b.classList.toggle('active', Number(b.dataset.val) === (lay.columns || 1)));
+  layDensity.querySelectorAll('.seg-pill').forEach((b) => b.classList.toggle('active', b.dataset.val === (lay.density || 'normal')));
+  layPosition.querySelectorAll('.seg-pill').forEach((b) => b.classList.toggle('active', b.dataset.val === (lay.position || 'center')));
+  layGroup.querySelectorAll('.seg-pill').forEach((b) => b.classList.toggle('active', String(Boolean(lay.groupByCategory)) === b.dataset.val));
+
+  const op = lay.opacity ?? 96;
+  layOpacity.value = op;
+  valOpacity.textContent = `${op}%`;
+
+  const cm = lay.compactMaxItems ?? 3;
+  layCompactMax.value = cm;
+  valCompactMax.textContent = `${cm} 项`;
+
+  layShowBalance.checked = lay.showBalanceInCompact !== false;
+  cfgAutohide.checked = Boolean(state.config.autoHide);
+  cfgGameDnd.checked = state.config.gameAutoDnd !== false;
+  cfgAutostart.checked = Boolean(state.config.autoStart);
+  cfgInterval.value = String(state.config.refreshIntervalSec || 180);
+}
+
+function renderAll() {
+  countCatalogEl.textContent = String(state.catalog.length);
+  countAccountsEl.textContent = String(state.providers.length);
+  renderCategories();
+  renderCatalog();
+  renderAccountList();
+  renderLayoutPanel();
+}
+
+// --- Events ---
+navButtons.forEach((btn) => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+searchInput.addEventListener('input', () => {
+  state.query = searchInput.value;
+  renderCatalog();
+});
+
+categoryBar.addEventListener('click', (e) => {
+  const pill = e.target.closest('.cat-pill');
+  if (!pill) return;
+  state.category = pill.dataset.cat;
+  renderCategories();
+  renderCatalog();
+});
+
+catalogGrid.addEventListener('click', (e) => {
+  const card = e.target.closest('.cat-card');
+  if (!card) return;
+  openFormForProvider(card.dataset.provider, null);
+});
+
+fAuthModeGroup.addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-pill');
+  if (!btn) return;
+  const provider = getProviderMeta(state.selectedProviderId);
+  if (provider) applyAuthModeFields(provider, btn.dataset.mode);
+});
+
+btnCancelEdit.addEventListener('click', () => {
+  state.editingAccountId = null;
+  openFormForProvider(state.selectedProviderId, null);
+});
+
+btnOpenKeyPage.addEventListener('click', () => {
+  if (btnOpenKeyPage.dataset.url) window.islandAPI.openExternal(btnOpenKeyPage.dataset.url);
+});
+
+btnOpenCookiePage.addEventListener('click', () => {
+  if (btnOpenCookiePage.dataset.url) window.islandAPI.openExternal(btnOpenCookiePage.dataset.url);
+});
+
+btnPasteCookie.addEventListener('click', async () => {
+  const txt = await window.islandAPI.readClipboardText();
+  fCookie.value = txt || '';
+  if (txt && txt.trim()) {
+    btnTest.click();
+  }
+});
+
+btnTest.addEventListener('click', async () => {
+  btnTest.disabled = true;
+  setTestBox('info', '正在测试连接…');
+  try {
+    const res = await window.islandAPI.testAccount(buildDraft());
+    if (res.ok) {
+      setTestBox('ok', `✓ 连接成功：${formatPreviewSummary(res)}`);
+    } else {
+      setTestBox('err', res.error || '连接未通过，请检查配置');
+    }
+  } catch (err) {
+    setTestBox('err', err.message || '测试出错');
+  } finally {
+    btnTest.disabled = false;
+  }
+});
+
+formEl.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  btnSave.disabled = true;
+  setTestBox('info', '正在保存并同步…');
+  try {
+    const draft = buildDraft();
+    const res = await window.islandAPI.saveAccount(draft);
+    if (res.ok) {
+      setTestBox('ok', `✓ 已保存并同步：${formatPreviewSummary(res.preview || res)}`);
+      if (!draft.id) {
+        fApiKey.value = '';
+        fCookie.value = '';
+      }
+      state.editingAccountId = null;
+    } else {
+      setTestBox('err', res.error || '保存失败');
+    }
+  } catch (err) {
+    setTestBox('err', err.message || '保存出错');
+  } finally {
+    btnSave.disabled = false;
+  }
+});
+
+// Account list buttons & Drag-and-Drop
+accountListEl.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  if (act === 'up' || act === 'down') {
+    const idx = Number(btn.dataset.idx);
+    const swap = act === 'up' ? idx - 1 : idx + 1;
+    if (swap < 0 || swap >= state.providers.length) return;
+    const ids = state.providers.map((p) => p.id);
+    [ids[idx], ids[swap]] = [ids[swap], ids[idx]];
+    await window.islandAPI.reorderAccounts(ids);
+  } else if (act === 'pin') {
+    const acc = state.providers.find((p) => p.id === btn.dataset.id);
+    if (acc) await window.islandAPI.updateAccountMeta(acc.id, { pinned: !acc.pinned });
+  } else if (act === 'toggle') {
+    const acc = state.providers.find((p) => p.id === btn.dataset.id);
+    if (acc) await window.islandAPI.updateAccountMeta(acc.id, { enabled: !acc.enabled });
+  } else if (act === 'edit') {
+    const acc = state.providers.find((p) => p.id === btn.dataset.id);
+    if (acc) {
+      switchTab('add');
+      openFormForProvider(acc.providerId, acc);
+    }
+  } else if (act === 'delete') {
+    await window.islandAPI.deleteAccount(btn.dataset.id);
+  }
+});
+
+accountListEl.addEventListener('dragstart', (e) => {
+  const row = e.target.closest('.acct-row');
+  if (!row) return;
+  dragAccountId = row.dataset.id;
+  row.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+
+accountListEl.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  const row = e.target.closest('.acct-row');
+  accountListEl.querySelectorAll('.acct-row.drag-over').forEach((r) => r.classList.remove('drag-over'));
+  if (row && row.dataset.id !== dragAccountId) row.classList.add('drag-over');
+});
+
+accountListEl.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  const target = e.target.closest('.acct-row');
+  accountListEl.querySelectorAll('.acct-row').forEach((r) => r.classList.remove('drag-over', 'dragging'));
+  if (!target || !dragAccountId || target.dataset.id === dragAccountId) return;
+  const ids = state.providers.map((p) => p.id);
+  const from = ids.indexOf(dragAccountId);
+  const to = ids.indexOf(target.dataset.id);
+  if (from < 0 || to < 0) return;
+  ids.splice(from, 1);
+  ids.splice(to, 0, dragAccountId);
+  dragAccountId = null;
+  await window.islandAPI.reorderAccounts(ids);
+});
+
+accountListEl.addEventListener('dragend', () => {
+  dragAccountId = null;
+  accountListEl.querySelectorAll('.acct-row').forEach((r) => r.classList.remove('drag-over', 'dragging'));
+});
+
+// Layout studio handlers
+function patchLayout(patch) {
+  window.islandAPI.updateConfig({ layout: { ...(state.config.layout || {}), ...patch } });
+}
+
+layColumns.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg-pill');
+  if (b) patchLayout({ columns: Number(b.dataset.val) });
+});
+layDensity.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg-pill');
+  if (b) patchLayout({ density: b.dataset.val });
+});
+layPosition.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg-pill');
+  if (b) patchLayout({ position: b.dataset.val });
+});
+layGroup.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg-pill');
+  if (b) patchLayout({ groupByCategory: b.dataset.val === 'true' });
+});
+layOpacity.addEventListener('input', () => {
+  valOpacity.textContent = `${layOpacity.value}%`;
+  patchLayout({ opacity: Number(layOpacity.value) });
+});
+layCompactMax.addEventListener('input', () => {
+  valCompactMax.textContent = `${layCompactMax.value} 项`;
+  patchLayout({ compactMaxItems: Number(layCompactMax.value) });
+});
+layShowBalance.addEventListener('change', () => patchLayout({ showBalanceInCompact: layShowBalance.checked }));
+
+cfgAutohide.addEventListener('change', () => window.islandAPI.updateConfig({ autoHide: cfgAutohide.checked }));
+cfgGameDnd.addEventListener('change', () => window.islandAPI.updateConfig({ gameAutoDnd: cfgGameDnd.checked }));
+cfgAutostart.addEventListener('change', () => window.islandAPI.updateConfig({ autoStart: cfgAutostart.checked }));
+cfgInterval.addEventListener('change', () => window.islandAPI.updateConfig({ refreshIntervalSec: Number(cfgInterval.value) }));
+
+document.getElementById('btn-refresh-all').addEventListener('click', () => window.islandAPI.refreshAll());
+document.getElementById('btn-goto-add').addEventListener('click', () => switchTab('add'));
+document.getElementById('btn-preview-island').addEventListener('click', () => window.islandAPI.requestState('expanded'));
+document.getElementById('btn-open-plugins').addEventListener('click', () => window.islandAPI.openPluginsDir());
+document.getElementById('btn-reload-plugins').addEventListener('click', () => window.islandAPI.reloadPlugins());
+
+function handleNavigation(opts) {
+  if (!opts) return;
+  if (opts.tab && tabPanels[opts.tab]) switchTab(opts.tab);
+  if (opts.editAccountId) {
+    const acc = state.providers.find((p) => p.id === opts.editAccountId);
+    if (acc) {
+      switchTab('add');
+      openFormForProvider(acc.providerId, acc);
+    }
+  } else if (opts.preselectProviderId) {
+    switchTab('add');
+    openFormForProvider(opts.preselectProviderId, null);
+  }
+}
+
+window.islandAPI.onUsageUpdate((payload) => {
+  if (Array.isArray(payload.providers)) state.providers = payload.providers;
+  if (Array.isArray(payload.catalog)) state.catalog = payload.catalog;
+  if (Array.isArray(payload.categories)) state.categories = payload.categories;
+  if (payload.config) state.config = payload.config;
+  renderAll();
+});
+
+window.islandAPI.onCenterNavigate(handleNavigation);
+
+window.islandAPI.getInitialState().then((init) => {
+  state.providers = init.providers || [];
+  state.catalog = init.catalog || [];
+  state.categories = init.categories || [];
+  state.config = init.config || {};
+  renderAll();
+  if (init.initialNav) handleNavigation(init.initialNav);
+});

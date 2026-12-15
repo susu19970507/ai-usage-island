@@ -6,6 +6,8 @@ const cardsEl = document.getElementById('cards');
 const footerUpdatedEl = document.getElementById('footer-updated');
 const alertPillEl = document.getElementById('alert-pill');
 
+const btnAddAccount = document.getElementById('btn-add-account');
+const btnLayoutStudio = document.getElementById('btn-layout-studio');
 const btnModePct = document.getElementById('btn-mode-pct');
 const btnRefresh = document.getElementById('btn-refresh');
 const btnAutohide = document.getElementById('btn-autohide');
@@ -13,15 +15,25 @@ const btnPin = document.getElementById('btn-pin');
 const btnSettings = document.getElementById('btn-settings');
 
 const settingsDrawer = document.getElementById('settings-drawer');
+const segCols = document.getElementById('seg-cols');
+const segDensity = document.getElementById('seg-density');
 const segInterval = document.getElementById('seg-interval');
 const swAutohide = document.getElementById('sw-autohide');
 const swGameDnd = document.getElementById('sw-gamednd');
 const swAutostart = document.getElementById('sw-autostart');
 const pluginListEl = document.getElementById('plugin-list');
 const pluginErrorsEl = document.getElementById('plugin-errors');
+const btnManageAccounts = document.getElementById('btn-manage-accounts');
 const btnOpenPlugins = document.getElementById('btn-open-plugins');
 const btnReloadPlugins = document.getElementById('btn-reload-plugins');
 const btnCopyStatusLine = document.getElementById('btn-copy-statusline');
+
+const CATEGORY_TITLES = {
+  international: '国外 AI Agent / 订阅',
+  domestic: '国内 Coding Plan / 积分余额',
+  gateway: '通用中转网关',
+  custom: '本地自定义插件',
+};
 
 let state = {
   mode: 'hidden',
@@ -35,12 +47,22 @@ let state = {
     refreshIntervalSec: 180,
     autoStart: false,
     displayPercentMode: 'used',
+    layout: {
+      columns: 1,
+      density: 'normal',
+      position: 'center',
+      opacity: 96,
+      groupByCategory: false,
+      compactMaxItems: 3,
+      showBalanceInCompact: true,
+    },
   },
   updatedAt: null,
 };
 
 let settingsOpen = false;
 let alertTimer = null;
+let dragCardId = null;
 
 function toneForUsed(usedPercent) {
   if (typeof usedPercent !== 'number' || !Number.isFinite(usedPercent)) return 'muted';
@@ -66,7 +88,10 @@ function overallTone() {
     const m = maxUsedOfProvider(p);
     if (m !== null && m > max) max = m;
   }
-  if (max < 0) return 'idle';
+  if (max < 0) {
+    const anyOk = state.providers.some((p) => p.enabled && p.snapshot?.ok);
+    return anyOk ? 'ok' : 'idle';
+  }
   return toneForUsed(max);
 }
 
@@ -129,37 +154,65 @@ function reportIslandRect() {
 }
 
 function renderCompact() {
-  const enabled = state.providers.filter((p) => p.enabled);
+  const lay = state.config.layout || {};
+  const maxItems = lay.compactMaxItems || 3;
+  const showBal = lay.showBalanceInCompact !== false;
+  let enabled = state.providers.filter((p) => p.enabled);
+
+  if (!showBal) {
+    const quotaOnly = enabled.filter((p) => p.metricType !== 'balance');
+    if (quotaOnly.length > 0) enabled = quotaOnly;
+  }
+
   if (enabled.length === 0) {
-    compactBarEl.innerHTML = `<span class="compact-chip"><span class="compact-name">未启用插件</span></span>`;
+    compactBarEl.innerHTML = `<span class="compact-chip"><span class="compact-name">点击添加账号</span></span>`;
     return;
   }
 
+  // Prioritize pinned accounts first, preserving user drag order
+  const ordered = [
+    ...enabled.filter((p) => p.pinned),
+    ...enabled.filter((p) => !p.pinned),
+  ].slice(0, maxItems);
+
   const parts = [];
-  enabled.forEach((p, idx) => {
+  ordered.forEach((p, idx) => {
     if (idx > 0) parts.push('<span class="compact-sep"></span>');
     const maxUsed = maxUsedOfProvider(p);
-    const tone = maxUsed === null ? 'muted' : toneForUsed(maxUsed);
-    const dotColor = p.accent || '#38bdf8';
-    const text = maxUsed === null
-      ? (p.loading ? '…' : '--')
-      : formatCompactPercent(maxUsed);
+    const balShort = p.snapshot?.ok && p.snapshot?.balance?.short ? p.snapshot.balance.short : null;
+    let tone = 'muted';
+    let text = p.loading ? '…' : '--';
+
+    if (maxUsed !== null) {
+      tone = toneForUsed(maxUsed);
+      text = formatCompactPercent(maxUsed);
+    } else if (balShort) {
+      tone = 'balance';
+      text = balShort;
+    }
+
     parts.push(`
       <span class="compact-chip">
-        <span class="dot" style="background:${escapeHtml(dotColor)}"></span>
+        <span class="dot" style="background:${escapeHtml(p.accent || '#38bdf8')}"></span>
         <span class="compact-name">${escapeHtml(p.shortName || p.name)}</span>
         <span class="compact-val tone-${tone}">${escapeHtml(text)}</span>
       </span>
     `);
   });
+
+  if (enabled.length > ordered.length) {
+    parts.push(`<span class="compact-sep"></span><span class="compact-chip"><span class="compact-name">+${enabled.length - ordered.length}</span></span>`);
+  }
+
   compactBarEl.innerHTML = parts.join('');
 }
 
 function renderCard(p) {
   const snap = p.snapshot;
+  const density = state.config.layout?.density || 'normal';
   const tags = [];
   if (snap?.plan) tags.push(`<span class="tag">${escapeHtml(snap.plan)}</span>`);
-  if (typeof snap?.credits === 'number') {
+  if (typeof snap?.credits === 'number' && !snap?.balance) {
     tags.push(`<span class="tag credits">$${snap.credits.toFixed(2)}</span>`);
   }
   if (snap?.stale) tags.push(`<span class="tag stale">缓存</span>`);
@@ -167,42 +220,62 @@ function renderCard(p) {
   let bodyHtml = '';
   if (!snap && p.loading) {
     bodyHtml = `<div class="callout-hint">正在拉取用量数据…</div>`;
-  } else if (snap && snap.ok && Array.isArray(snap.windows) && snap.windows.length > 0) {
-    const rows = snap.windows.map((w) => {
-      const tone = toneForUsed(w.usedPercent);
-      const resetText = formatCountdown(w.resetsAt) || w.resetDescription || '';
-      const barWidth = Math.max(2, Math.min(100, w.usedPercent));
-      return `
-        <div class="win-row">
-          <div class="win-meta">
-            <span class="win-label">${escapeHtml(w.title)}</span>
-            <span class="win-right">
-              ${resetText ? `<span class="win-reset">${escapeHtml(resetText)}</span>` : ''}
-              <span class="win-pct tone-${tone}">${escapeHtml(formatPercent(w.usedPercent))}</span>
-            </span>
-          </div>
-          <div class="bar-track">
-            <div class="bar-fill tone-${tone}" style="width:${barWidth}%"></div>
-          </div>
+  } else if (snap && snap.ok) {
+    const blocks = [];
+
+    if (snap.balance?.display) {
+      const chips = (snap.balance.details || [])
+        .map((d) => `<span class="bal-chip">${escapeHtml(d.label)} ${escapeHtml(d.value)}</span>`)
+        .join('');
+      blocks.push(`
+        <div class="balance-hero">
+          <span class="balance-amount">${escapeHtml(snap.balance.display)}</span>
+          ${chips ? `<span class="balance-details">${chips}</span>` : ''}
         </div>
-      `;
-    });
-    const staleNote = snap.stale && snap.staleReason
-      ? `<div class="stale-note">上次刷新失败（${escapeHtml(snap.staleReason)}），显示缓存数据</div>`
-      : '';
-    bodyHtml = `<div class="windows">${rows.join('')}</div>${staleNote}`;
+      `);
+    }
+
+    const wins = Array.isArray(snap.windows) ? snap.windows : [];
+    const shownWins = density === 'minimal' ? wins.slice(0, 1) : wins;
+    if (shownWins.length > 0) {
+      const rows = shownWins.map((w) => {
+        const tone = toneForUsed(w.usedPercent);
+        const resetText = formatCountdown(w.resetsAt) || w.subtitle || w.resetDescription || '';
+        const barWidth = Math.max(2, Math.min(100, w.usedPercent));
+        return `
+          <div class="win-row">
+            <div class="win-meta">
+              <span class="win-label">${escapeHtml(w.title)}</span>
+              <span class="win-right">
+                ${resetText ? `<span class="win-reset">${escapeHtml(resetText)}</span>` : ''}
+                <span class="win-pct tone-${tone}">${escapeHtml(formatPercent(w.usedPercent))}</span>
+              </span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill tone-${tone}" style="width:${barWidth}%"></div>
+            </div>
+          </div>
+        `;
+      });
+      blocks.push(`<div class="windows">${rows.join('')}</div>`);
+    }
+
+    if (snap.stale && snap.staleReason) {
+      blocks.push(`<div class="stale-note">上次刷新失败（${escapeHtml(snap.staleReason)}），显示缓存</div>`);
+    }
+    bodyHtml = blocks.join('') || `<div class="callout-hint">已连接，暂无额度窗口</div>`;
   } else {
     const errTitle = snap?.error || '暂无可用额度数据';
-    const errHint = snap?.hint || '点击重试以重新拉取';
+    const errHint = snap?.hint || '点击配置凭证或重试';
     const btns = [];
-    if (snap?.action?.type === 'setup-gemini') {
-      btns.push(`<button class="pill-btn primary" data-action="setup-gemini">${escapeHtml(snap.action.label || '配置 Gemini')}</button>`);
+    if (snap?.action?.type === 'edit-account' || snap?.action?.type === 'setup-gemini') {
+      btns.push(`<button class="pill-btn primary" data-action="edit-account" data-id="${escapeHtml(p.id)}">${escapeHtml(snap.action.label || '配置凭证')}</button>`);
     }
     if (snap?.copyCommand) {
       btns.push(`<button class="pill-btn primary" data-action="copy" data-text="${escapeHtml(snap.copyCommand)}">复制命令</button>`);
     }
     if (snap?.docsUrl) {
-      btns.push(`<button class="pill-btn" data-action="open" data-url="${escapeHtml(snap.docsUrl)}">${snap.id === 'gemini' ? '浏览器查看' : '官方文档'}</button>`);
+      btns.push(`<button class="pill-btn" data-action="open" data-url="${escapeHtml(snap.docsUrl)}">打开网页</button>`);
     }
     btns.push(`<button class="pill-btn" data-action="retry" data-id="${escapeHtml(p.id)}">重试</button>`);
     bodyHtml = `
@@ -215,49 +288,79 @@ function renderCard(p) {
   }
 
   return `
-    <article class="card" data-provider="${escapeHtml(p.id)}">
+    <article class="card" draggable="true" data-account="${escapeHtml(p.id)}">
       <div class="card-head">
         <div class="card-title-group">
           <span class="provider-badge" style="background:${escapeHtml(p.accent || '#6366f1')}">${escapeHtml(p.shortName || p.name.slice(0, 3))}</span>
-          <span class="provider-name">${escapeHtml(p.name)}</span>
+          <span class="provider-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
           ${tags.join('')}
         </div>
-        <button class="mini-refresh ${p.loading ? 'spinning' : ''}" data-action="retry" data-id="${escapeHtml(p.id)}" title="刷新 ${escapeHtml(p.name)}">
-          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
-            <path d="M13.5 2.8v2.6h-2.6" />
-          </svg>
-        </button>
+        <div class="card-right-btns">
+          <button class="mini-refresh" data-action="edit-account" data-id="${escapeHtml(p.id)}" title="编辑账号">
+            <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11.4 2.6l2 2-7.8 7.8-2.6.6.6-2.6 7.8-7.8z" />
+            </svg>
+          </button>
+          <button class="mini-refresh ${p.loading ? 'spinning' : ''}" data-action="retry" data-id="${escapeHtml(p.id)}" title="刷新">
+            <svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+              <path d="M13.5 2.8v2.6h-2.6" />
+            </svg>
+          </button>
+        </div>
       </div>
       ${bodyHtml}
     </article>
   `;
 }
 
+function renderCardsArea() {
+  const enabled = state.providers.filter((p) => p.enabled);
+  if (enabled.length === 0) {
+    cardsEl.innerHTML = `
+      <div class="card" style="grid-column:1/-1;cursor:default;">
+        <div class="callout-hint">暂无启用的 AI 账号，点击右上角 <strong>+</strong> 添加国内外主流 Agent 套餐或余额账号。</div>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.config.layout?.groupByCategory) {
+    const order = ['international', 'domestic', 'gateway', 'custom'];
+    const html = [];
+    for (const cat of order) {
+      const items = enabled.filter((p) => (p.category || 'international') === cat);
+      if (items.length === 0) continue;
+      html.push(`<div class="group-label">${escapeHtml(CATEGORY_TITLES[cat] || cat)}</div>`);
+      html.push(...items.map(renderCard));
+    }
+    cardsEl.innerHTML = html.join('');
+    return;
+  }
+
+  cardsEl.innerHTML = enabled.map(renderCard).join('');
+}
+
 function renderSettings() {
   settingsDrawer.classList.toggle('hidden', !settingsOpen);
   btnSettings.classList.toggle('active', settingsOpen);
+
+  const lay = state.config.layout || {};
+  segCols.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.cols) === (lay.columns || 1)));
+  segDensity.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.density === (lay.density || 'normal')));
 
   const sec = Number(state.config.refreshIntervalSec) || 180;
   segInterval.querySelectorAll('.seg-btn').forEach((btn) => {
     btn.classList.toggle('active', Number(btn.dataset.sec) === sec);
   });
 
-  const autoHide = Boolean(state.config.autoHide);
-  swAutohide.classList.toggle('on', autoHide);
-  swAutohide.textContent = autoHide ? '开启' : '常驻';
-
-  const gameAutoDnd = state.config.gameAutoDnd !== false;
-  swGameDnd.classList.toggle('on', gameAutoDnd);
-  swGameDnd.textContent = gameAutoDnd ? '开启' : '关闭';
-
-  const autoStart = Boolean(state.config.autoStart);
-  swAutostart.classList.toggle('on', autoStart);
-  swAutostart.textContent = autoStart ? '开启' : '关闭';
+  swAutohide.classList.toggle('on', Boolean(state.config.autoHide));
+  swGameDnd.classList.toggle('on', state.config.gameAutoDnd !== false);
+  swAutostart.classList.toggle('on', Boolean(state.config.autoStart));
 
   pluginListEl.innerHTML = state.providers
     .map((p) => `
-      <button class="plugin-toggle ${p.enabled ? 'on' : ''}" data-action="toggle-plugin" data-id="${escapeHtml(p.id)}">
+      <button class="plugin-toggle ${p.enabled ? 'on' : ''}" data-action="toggle-account" data-id="${escapeHtml(p.id)}">
         <span class="dot" style="background:${escapeHtml(p.accent || '#6366f1')}"></span>
         <span>${escapeHtml(p.name)}</span>
       </button>
@@ -275,8 +378,14 @@ function renderSettings() {
 function renderAll() {
   const anyLoading = state.providers.some((p) => p.enabled && p.loading);
   const tone = overallTone();
+  const lay = state.config.layout || {};
+  const cols = lay.columns === 2 ? 2 : 1;
+  const density = ['normal', 'compact', 'minimal'].includes(lay.density) ? lay.density : 'normal';
+  const alpha = Math.max(0.85, Math.min(1, (lay.opacity ?? 96) / 100));
 
-  islandEl.className = `state-${state.mode} tone-${tone}${anyLoading ? ' is-loading' : ''}`;
+  document.documentElement.style.setProperty('--bg-alpha', String(alpha));
+  islandEl.className = `state-${state.mode} tone-${tone} cols-${cols} density-${density}${anyLoading ? ' is-loading' : ''}`;
+
   btnRefresh.classList.toggle('spinning', anyLoading);
   btnAutohide.classList.toggle('active', Boolean(state.config.autoHide));
   btnPin.classList.toggle('active', Boolean(state.config.pinned));
@@ -284,17 +393,11 @@ function renderAll() {
   btnModePct.title = state.config.displayPercentMode === 'remaining' ? '当前显示剩余比例，点击切换已用' : '当前显示已用比例，点击切换剩余';
 
   renderCompact();
-
-  const enabled = state.providers.filter((p) => p.enabled);
-  if (enabled.length === 0) {
-    cardsEl.innerHTML = `<div class="card"><div class="callout-hint">暂无启用的客户端插件，请点击右上角设置开启。</div></div>`;
-  } else {
-    cardsEl.innerHTML = enabled.map(renderCard).join('');
-  }
-
+  renderCardsArea();
   renderSettings();
 
-  const latest = enabled
+  const latest = state.providers
+    .filter((p) => p.enabled)
     .map((p) => p.snapshot?.updatedAt)
     .filter(Boolean)
     .sort()
@@ -304,80 +407,73 @@ function renderAll() {
   requestAnimationFrame(reportIslandRect);
 }
 
-// Button handlers
+// --- Header & Drawer Events ---
 compactBarEl.addEventListener('click', () => window.islandAPI.requestState('expanded'));
+btnAddAccount.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'add' }));
+btnLayoutStudio.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'layout' }));
+btnManageAccounts.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'accounts' }));
 btnRefresh.addEventListener('click', () => window.islandAPI.refreshAll());
 
 btnModePct.addEventListener('click', () => {
   const next = state.config.displayPercentMode === 'remaining' ? 'used' : 'remaining';
   window.islandAPI.updateConfig({ displayPercentMode: next });
 });
-
-btnAutohide.addEventListener('click', () => {
-  window.islandAPI.updateConfig({ autoHide: !state.config.autoHide });
-});
-
-btnPin.addEventListener('click', () => {
-  window.islandAPI.updateConfig({ pinned: !state.config.pinned });
-});
-
+btnAutohide.addEventListener('click', () => window.islandAPI.updateConfig({ autoHide: !state.config.autoHide }));
+btnPin.addEventListener('click', () => window.islandAPI.updateConfig({ pinned: !state.config.pinned }));
 btnSettings.addEventListener('click', () => {
   settingsOpen = !settingsOpen;
   renderSettings();
   requestAnimationFrame(reportIslandRect);
 });
 
+segCols.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg-btn');
+  if (!b) return;
+  window.islandAPI.updateConfig({ layout: { ...(state.config.layout || {}), columns: Number(b.dataset.cols) } });
+});
+segDensity.addEventListener('click', (e) => {
+  const b = e.target.closest('.seg-btn');
+  if (!b) return;
+  window.islandAPI.updateConfig({ layout: { ...(state.config.layout || {}), density: b.dataset.density } });
+});
 segInterval.addEventListener('click', (e) => {
   const btn = e.target.closest('.seg-btn');
-  if (!btn) return;
-  window.islandAPI.updateConfig({ refreshIntervalSec: Number(btn.dataset.sec) });
+  if (btn) window.islandAPI.updateConfig({ refreshIntervalSec: Number(btn.dataset.sec) });
 });
 
-swAutohide.addEventListener('click', () => {
-  window.islandAPI.updateConfig({ autoHide: !state.config.autoHide });
-});
-
-swGameDnd.addEventListener('click', () => {
-  window.islandAPI.updateConfig({ gameAutoDnd: !(state.config.gameAutoDnd !== false) });
-});
-
-swAutostart.addEventListener('click', () => {
-  window.islandAPI.updateConfig({ autoStart: !state.config.autoStart });
-});
+swAutohide.addEventListener('click', () => window.islandAPI.updateConfig({ autoHide: !state.config.autoHide }));
+swGameDnd.addEventListener('click', () => window.islandAPI.updateConfig({ gameAutoDnd: !(state.config.gameAutoDnd !== false) }));
+swAutostart.addEventListener('click', () => window.islandAPI.updateConfig({ autoStart: !state.config.autoStart }));
 
 btnOpenPlugins.addEventListener('click', () => window.islandAPI.openPluginsDir());
-
 btnReloadPlugins.addEventListener('click', async () => {
   btnReloadPlugins.textContent = '重载中…';
   await window.islandAPI.reloadPlugins();
   btnReloadPlugins.textContent = '已重载 ✓';
   setTimeout(() => { btnReloadPlugins.textContent = '重载'; }, 1400);
 });
-
 btnCopyStatusLine.addEventListener('click', async () => {
   await window.islandAPI.copyStatusLineSnippet();
   btnCopyStatusLine.textContent = '已复制 ✓';
-  setTimeout(() => { btnCopyStatusLine.textContent = 'statusLine 配置'; }, 1600);
+  setTimeout(() => { btnCopyStatusLine.textContent = 'statusLine'; }, 1600);
 });
 
 pluginListEl.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-action="toggle-plugin"]');
+  const btn = e.target.closest('[data-action="toggle-account"]');
   if (!btn) return;
-  const id = btn.dataset.id;
-  const target = state.providers.find((p) => p.id === id);
-  if (!target) return;
-  const nextMap = { ...(state.config.enabledProviders || {}), [id]: !target.enabled };
-  window.islandAPI.updateConfig({ enabledProviders: nextMap });
+  const target = state.providers.find((p) => p.id === btn.dataset.id);
+  if (target) window.islandAPI.updateAccountMeta(target.id, { enabled: !target.enabled });
 });
 
+// Card actions
 cardsEl.addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
   if (action === 'retry') {
     window.islandAPI.refreshProvider(btn.dataset.id);
-  } else if (action === 'setup-gemini') {
-    window.islandAPI.openGeminiSetup();
+  } else if (action === 'edit-account') {
+    window.islandAPI.openAccountCenter({ tab: 'add', editAccountId: btn.dataset.id });
   } else if (action === 'copy') {
     await window.islandAPI.copyText(btn.dataset.text || '');
     const orig = btn.textContent;
@@ -388,17 +484,51 @@ cardsEl.addEventListener('click', async (e) => {
   }
 });
 
-// Observe size changes so main process hit-box stays pixel-accurate
+// Direct Drag-and-Drop Card Reordering inside the Dynamic Island!
+cardsEl.addEventListener('dragstart', (e) => {
+  const card = e.target.closest('.card[data-account]');
+  if (!card) return;
+  dragCardId = card.dataset.account;
+  card.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+});
+
+cardsEl.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  const card = e.target.closest('.card[data-account]');
+  cardsEl.querySelectorAll('.card.drag-over').forEach((c) => c.classList.remove('drag-over'));
+  if (card && card.dataset.account !== dragCardId) card.classList.add('drag-over');
+});
+
+cardsEl.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  const target = e.target.closest('.card[data-account]');
+  cardsEl.querySelectorAll('.card').forEach((c) => c.classList.remove('drag-over', 'dragging'));
+  if (!target || !dragCardId || target.dataset.account === dragCardId) return;
+  const ids = state.providers.map((p) => p.id);
+  const from = ids.indexOf(dragCardId);
+  const to = ids.indexOf(target.dataset.account);
+  if (from < 0 || to < 0) return;
+  ids.splice(from, 1);
+  ids.splice(to, 0, dragCardId);
+  dragCardId = null;
+  await window.islandAPI.reorderAccounts(ids);
+});
+
+cardsEl.addEventListener('dragend', () => {
+  dragCardId = null;
+  cardsEl.querySelectorAll('.card').forEach((c) => c.classList.remove('drag-over', 'dragging'));
+});
+
+// Resize observer for pixel-accurate click-through hit box
 const ro = new ResizeObserver(() => reportIslandRect());
 ro.observe(islandEl);
 islandEl.addEventListener('transitionend', reportIslandRect);
 
-// Live countdown / relative-time refresh every 15s while expanded
 setInterval(() => {
   if (state.mode === 'expanded') renderAll();
 }, 15_000);
 
-// IPC subscriptions
 window.islandAPI.onUsageUpdate((payload) => {
   state.providers = payload.providers || [];
   state.pluginErrors = payload.pluginErrors || [];
@@ -420,7 +550,6 @@ window.islandAPI.onAlert((alert) => {
   alertTimer = setTimeout(() => alertPillEl.classList.add('hidden'), 12_000);
 });
 
-// Bootstrap
 window.islandAPI.getInitialState().then((initial) => {
   state = { ...state, ...initial };
   renderAll();

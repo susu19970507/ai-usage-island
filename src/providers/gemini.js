@@ -1,14 +1,17 @@
 'use strict';
 // Google Gemini app usage provider (https://gemini.google.com/usage).
-// Tracks the 5-hour (GXU_FIVE_HOURLY) and weekly (GXU_WEEKLY) limits shown in
-// the Gemini desktop/web app, separate from Antigravity CLI quotas.
-// Uses an explicitly user-provided Cookie header (copied from their own real
-// Chrome/Edge browser on gemini.google.com/usage) stored locally at
-// ~/.ai-usage-island/gemini-cookie.txt. Never reads other apps' cookie DBs.
+// Supports per-account encrypted cookies (via ctx.secret) with fallback to legacy
+// ~/.ai-usage-island/gemini-cookie.txt for seamless v0.1 -> v0.2 migration.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+const {
+  sanitizeCookie,
+  extractCookieHeader,
+  diagnoseExtractionFailure,
+} = require('./http-utils');
 
 const DOMAIN = 'gemini.google.com';
 const USAGE_PAGE_URL = `https://${DOMAIN}/usage`;
@@ -140,131 +143,14 @@ function parseGeminiUsageBody(bodyText) {
   };
 }
 
-function unescapeCmdCarets(str) {
-  return str
-    .replace(/\^\r?\n/g, '')
-    .replace(/\^(.)/g, '$1')
-    .replace(/%%/g, '%');
-}
-
-function unescapeAnsiC(str) {
-  return str.replace(/\\(['"\\nrt]|x[0-9a-fA-F]{2})/g, (_m, seq) => {
-    if (seq === "'") return "'";
-    if (seq === '"') return '"';
-    if (seq === '\\') return '\\';
-    if (seq === 'n') return '\n';
-    if (seq === 'r') return '\r';
-    if (seq === 't') return '\t';
-    if (seq.startsWith('x')) return String.fromCharCode(parseInt(seq.slice(1), 16));
-    return seq;
-  });
-}
-
-function sanitizeCookie(str) {
-  let cleaned = String(str || '')
-    .replace(/^cookie\s*:\s*/i, '')
-    .replace(/[\r\n]+/g, ' ')
-    .trim();
-  if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
-    cleaned = cleaned.slice(1, -1).trim();
-  }
-  if (!cleaned || !cleaned.includes('=')) return null;
-  return cleaned;
-}
-
 function hasGoogleAuthCookie(cookieHeader) {
   return /(?:^|;\s*)(?:SID|__Secure-1PSID|__Secure-3PSID)=[^;\s]+/.test(String(cookieHeader || ''));
-}
-
-/**
- * Extracts a clean Cookie header from any common DevTools copy format:
- *   - Copy as cURL (bash): `-b '...'`, `-b $'...'`, `-H 'cookie: ...'`, `-H $'cookie: ...'`
- *   - Copy as cURL (cmd): `-b ^"...^"`, `-H ^"cookie: ...^"` (including ^ line continuations & %%)
- *   - Copy as PowerShell: `New-Object System.Net.Cookie("NAME", "VALUE", ...)`
- *   - Copy request headers / Headers panel: `cookie: ...` or `cookie\n...`
- *   - Raw cookie value: `SID=...; __Secure-1PSID=...`
- */
-function extractCookieHeader(rawInput) {
-  const text = String(rawInput || '').trim();
-  if (!text) return null;
-
-  // 1. Copy as PowerShell: System.Net.Cookie("name", "value", ...) or single-quoted
-  if (/System\.Net\.Cookie\s*\(/i.test(text)) {
-    const pairs = [];
-    const re = /System\.Net\.Cookie\s*\(\s*["']([^"']+)["']\s*,\s*["']([^"']*)["']/gi;
-    let m;
-    while ((m = re.exec(text)) !== null) {
-      pairs.push(`${m[1]}=${m[2]}`);
-    }
-    if (pairs.length > 0) return sanitizeCookie(pairs.join('; '));
-  }
-
-  // Collapse shell line continuations before matching cURL flags
-  const cmdJoined = text.replace(/\^\r?\n\s*/g, ' ');
-  const bashJoined = text.replace(/\\\r?\n\s*/g, ' ');
-
-  // 2. Copy as cURL (cmd): -b ^"...^" or -H ^"cookie: ...^"
-  const cmdFlag = cmdJoined.match(/(?:-b|--cookie)\s+\^"([\s\S]*?)\^"(?=\s|$)/i);
-  if (cmdFlag) return sanitizeCookie(unescapeCmdCarets(cmdFlag[1]));
-  const cmdHdr = cmdJoined.match(/(?:-H|--header)\s+\^"cookie\s*:\s*([\s\S]*?)\^"(?=\s|$)/i);
-  if (cmdHdr) return sanitizeCookie(unescapeCmdCarets(cmdHdr[1]));
-
-  // 3. Copy as cURL (bash ANSI-C $'...' or standard '...' / "...")
-  const ansiB = bashJoined.match(/(?:-b|--cookie)\s+\$'((?:[^'\\]|\\.)*)'/i);
-  if (ansiB) return sanitizeCookie(unescapeAnsiC(ansiB[1]));
-  const ansiH = bashJoined.match(/(?:-H|--header)\s+\$'cookie\s*:\s*((?:[^'\\]|\\.)*)'/i);
-  if (ansiH) return sanitizeCookie(unescapeAnsiC(ansiH[1]));
-
-  const bashB =
-    bashJoined.match(/(?:-b|--cookie)\s+'([^']+)'/i) ||
-    bashJoined.match(/(?:-b|--cookie)\s+"((?:[^"\\]|\\.)+)"/i);
-  if (bashB) return sanitizeCookie(bashB[1].replace(/\\"/g, '"'));
-
-  const bashH =
-    bashJoined.match(/(?:-H|--header)\s+'cookie\s*:\s*([^']+)'/i) ||
-    bashJoined.match(/(?:-H|--header)\s+"cookie\s*:\s*((?:[^"\\]|\\.)+)"/i);
-  if (bashH) return sanitizeCookie(bashH[1].replace(/\\"/g, '"'));
-
-  // 4. Copy as fetch / JSON header object with explicit cookie field
-  const fetchCookie = text.match(/["']cookie["']\s*:\s*["']([^"']+)["']/i);
-  if (fetchCookie) return sanitizeCookie(fetchCookie[1]);
-
-  // 5. Multiline request headers (`cookie: val` OR DevTools table copy `cookie\nval` / `cookie:\nval`)
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    const sameLine = line.match(/^cookie\s*:\s*(.+)$/i);
-    if (sameLine) return sanitizeCookie(sameLine[1]);
-    if (/^cookie\s*:?$/i.test(line) && i + 1 < lines.length) {
-      const nextVal = sanitizeCookie(lines[i + 1]);
-      if (nextVal) return nextVal;
-    }
-  }
-
-  // 6. Bare cookie string (reject full curl/fetch/PS commands that lacked cookie)
-  if (/^\s*(curl|fetch|Invoke-WebRequest|\$session)\b/i.test(text)) return null;
-  if (lines.length === 1) return sanitizeCookie(text);
-
-  return null;
-}
-
-function diagnoseExtractionFailure(rawInput) {
-  const text = String(rawInput || '').trim();
-  if (!text) return '内容为空，请先复制请求或 Cookie。';
-  if (/^\s*fetch\s*\(/i.test(text)) {
-    return '检测到「复制为 fetch」格式：浏览器不会在 fetch 代码里包含 Cookie。请改选「复制为 cURL (bash / cmd)」或「复制请求标头」。';
-  }
-  if (/^\s*curl\b/i.test(text)) {
-    return '已识别到 cURL 命令，但该请求中不包含 Cookie（可能右键了静态资源或未登录请求）。请在 Network 面板筛选 usage 或 executeQuery 后再右键复制。';
-  }
-  return '未在粘贴内容中识别到 Cookie，请确认复制了「复制为 cURL (bash / cmd)」、「复制为 PowerShell」、「复制请求标头」或直接复制 cookie 的值。';
 }
 
 function readManualCookie(filePath = MANUAL_COOKIE_FILE) {
   try {
     if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, 'utf8').trim();
-    return sanitizeCookie(raw);
+    return sanitizeCookie(fs.readFileSync(filePath, 'utf8').trim());
   } catch {
     return null;
   }
@@ -284,7 +170,7 @@ function clearManualCookie(filePath = MANUAL_COOKIE_FILE) {
   try {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   } catch {
-    // Ignore cleanup errors.
+    // Ignore.
   }
 }
 
@@ -304,15 +190,24 @@ async function fetchGemini(ctx = {}) {
     source: 'gemini-web',
   };
 
-  const cookie = ctx.cookieOverride !== undefined ? sanitizeCookie(ctx.cookieOverride) : readManualCookie();
+  let rawCookie = null;
+  if (ctx.cookieOverride !== undefined) {
+    rawCookie = ctx.cookieOverride;
+  } else if (ctx.secret?.secret) {
+    rawCookie = ctx.secret.secret;
+  } else if (!ctx.account || ctx.account.id === 'gemini-default') {
+    rawCookie = readManualCookie();
+  }
+
+  const cookie = sanitizeCookie(rawCookie);
   if (!cookie) {
     return {
       ...base,
       ok: false,
       kind: 'setup',
       error: '尚未配置 Gemini 会话凭证',
-      hint: 'Google 禁止第三方内嵌窗口登录，请点击「配置 Gemini」从默认浏览器的 gemini.google.com/usage 复制一次 cURL 即可自动同步',
-      action: { type: 'setup-gemini', label: '配置 Gemini' },
+      hint: '点击「配置凭证」在浏览器打开 gemini.google.com/usage 后复制 usage 或 executeQuery 的 cURL',
+      action: { type: 'edit-account', label: '配置凭证' },
       docsUrl: USAGE_PAGE_URL,
     };
   }
@@ -344,7 +239,7 @@ async function fetchGemini(ctx = {}) {
         kind: 'auth',
         error: 'Google 需要浏览器验证',
         hint: '请先在默认浏览器打开 gemini.google.com/usage 完成验证，再点「重试」',
-        action: { type: 'setup-gemini', label: '更新凭证' },
+        action: { type: 'edit-account', label: '更新凭证' },
         docsUrl: USAGE_PAGE_URL,
       };
     }
@@ -357,15 +252,9 @@ async function fetchGemini(ctx = {}) {
       break;
     }
 
-    if (res.status === 429) {
-      throw new Error('Gemini 用量查询触发频率限制');
-    }
-    if (res.status >= 500) {
-      throw new Error(`Gemini 服务暂时不可用 (HTTP ${res.status})`);
-    }
-    if (res.status !== 200) {
-      throw new Error(`Gemini HTTP ${res.status}`);
-    }
+    if (res.status === 429) throw new Error('Gemini 用量查询触发频率限制');
+    if (res.status >= 500) throw new Error(`Gemini 服务暂时不可用 (HTTP ${res.status})`);
+    if (res.status !== 200) throw new Error(`Gemini HTTP ${res.status}`);
 
     const bodyText = await res.text();
     const parsed = parseGeminiUsageBody(bodyText);
@@ -385,7 +274,7 @@ async function fetchGemini(ctx = {}) {
         kind: 'setup',
         error: '当前 Google 账号未返回 Gemini 用量窗口',
         hint: '可在浏览器打开 gemini.google.com/usage 确认当前账号是否有额度展示，或更换账号重新复制',
-        action: { type: 'setup-gemini', label: '重新配置' },
+        action: { type: 'edit-account', label: '重新配置' },
         docsUrl: USAGE_PAGE_URL,
       };
     }
@@ -399,8 +288,8 @@ async function fetchGemini(ctx = {}) {
     ok: false,
     kind: 'auth',
     error: 'Gemini 会话凭证已过期',
-    hint: '请点击「更新凭证」，从默认浏览器重新复制一次 cURL 或 Cookie',
-    action: { type: 'setup-gemini', label: '更新凭证' },
+    hint: '请点击「更新凭证」，从默认浏览器重新复制一次 usage / executeQuery 的 cURL',
+    action: { type: 'edit-account', label: '更新凭证' },
     docsUrl: USAGE_PAGE_URL,
   };
 }
@@ -410,6 +299,20 @@ module.exports = {
   name: 'Gemini',
   shortName: 'GEM',
   accent: '#8b5cf6',
+  category: 'international',
+  metricType: 'quota',
+  description: 'Google Gemini 桌面/网页版 5 小时与每周额度',
+  authModes: [
+    {
+      id: 'cookie',
+      label: '浏览器 cURL / Cookie',
+      dashboardUrl: USAGE_PAGE_URL,
+      filterHint: '在 Network 点 Doc 选 usage 或搜 executeQuery → Copy as cURL',
+      validateCookie: hasGoogleAuthCookie,
+      missingCookieMsg: '提取到的 Cookie 缺少 Google 登录态（SID / __Secure-1PSID），请选择 gemini.google.com 下的 usage 或 executeQuery 请求。',
+    },
+  ],
+  docsUrl: USAGE_PAGE_URL,
   enabledByDefault: true,
   fetch: fetchGemini,
   fetchGemini,

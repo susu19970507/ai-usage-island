@@ -1,81 +1,48 @@
 # AI Usage Island (AI 用量灵动岛)
 
-Windows 桌面顶部**灵动岛**形态的 AI Agent 客户端用量监控工具集合（基于 Electron），支持自动隐藏、悬停展开、定时自动更新、**游戏 / 全屏自动免打扰**、系统托盘控制、开机自启以及插件化扩展。
+Windows 桌面顶部**灵动岛**形态的国内外主流 AI Agent 套餐与积分用量监控中心（基于 Electron），支持**多账号自由添加**、**自定义排版与拖拽排序**、自动隐藏、定时刷新、**游戏 / 全屏自动免打扰**、Windows DPAPI 本地加密存储以及插件化扩展。
 
 ## 核心特性
-- **灵动岛自动隐藏**：空闲时收起为屏幕顶部中央 6px 状态条并开启鼠标点击穿透，不遮挡浏览器标签与窗口标题栏；鼠标移至顶部正中央边缘自动弹开，移开后自动收起；也可切换为「常驻胶囊」或「固定展开」。
-- **游戏 / 全屏自动免打扰（默认开启）**：通过进程内 Win32 API（`SHQueryUserNotificationState` + 前台窗口几何检测，几乎零 CPU 占用）自动识别独占全屏与无边框全屏游戏（如 League of Legends / Valorant 等），游戏期间完全隐藏灵动岛并屏蔽悬停与高占用提醒；切回桌面后自动无焦点恢复。托盘也提供「立即开启免打扰」手动开关（适合窗口化游戏）。
-- **定时刷新与容错缓存**：各客户端独立定时轮询（1/3/5/10 分钟可选），网络异常自动指数退避并保留上次成功快照（标为「缓存」），额度首次突破 85% 自动提醒。
-- **自动继承 Windows 系统代理**：底层网络请求经由 Electron 无状态网络会话发送，自动遵循系统代理 / PAC 配置。
-- **插件化扩展**：可将任意自定义 AI 客户端插件 `.js` 放入 `%USERPROFILE%\.ai-usage-island\plugins\`，一键热重载。
+- **统一「+ 添加账号」与账号中心**：灵动岛右上角一键点 `+` 打开账号中心，按分类搜索国内外 17 个主流 AI Agent / Coding Plan / API 积分与通用中转站；支持**同一平台绑定多个账号**（如个人号 + 公司号、国内站 + 国际站），添加前可一键测试连接。
+- **完全自由的自定义排版**：
+  - **单列（396px）/ 双列网格（656px）**实时切换；
+  - **三档卡片密度**（标准 / 紧凑 / 极简单行）；
+  - **拖拽排序**：直接在灵动岛卡片上或账号中心里拖拽调整顺序；也支持按「国外 Agent / 国内 Coding Plan / 通用网关」自动分组；
+  - **顶部位置与视觉微调**：左上 / 正中 / 右上停靠、背景不透明度滑块（85%–100%）、紧凑胶囊最多显示项数与星标置顶控制。
+- **灵动岛自动隐藏**：空闲收起为 6px 顶部状态条并开启鼠标点击穿透，不遮挡浏览器标签与标题栏；鼠标停留在顶部边缘自动滑出，移开自动收起。
+- **游戏 / 全屏自动免打扰（默认开启）**：通过进程内 Win32 API（`SHQueryUserNotificationState` + 前台窗口全屏几何检测，几乎零 CPU 占用）自动识别独占全屏与无边框全屏游戏（如 League of Legends / Valorant 等），游戏期间完全隐藏灵动岛，切回桌面后无焦点恢复。
+- **本地加密凭据与系统代理**：用户填写的 API Key 与 Cookie 通过 Electron `safeStorage`（Windows DPAPI 绑定当前用户）加密存在 `~/.ai-usage-island/secrets.json`；所有网络请求自动遵循 Windows 系统代理。
 
-## 已内置客户端
-| 客户端 | 监控窗口 | 认证 / 采集方式 |
-|---|---|---|
-| **OpenAI Codex** | 5 小时 / 每周 / 余额 | 只读解析 `~/.codex/auth.json`（或 `$CODEX_HOME/auth.json`），不修改凭据文件 |
-| **Google Gemini**（桌面 / 网页客户端） | 5 小时 / 每周 / 订阅层级 | 在内置配置弹窗中从默认浏览器 `gemini.google.com/usage` 复制一次 cURL / PowerShell / 请求标头即可（仅保存于本机 `~/.ai-usage-island/gemini-cookie.txt`，不解密其他浏览器 Cookie 数据库） |
-| **Google Antigravity** | Gemini 5 小时 & 每周 / Claude·GPT 每周 | 优先调用官方 `agy usage --json`（`agy` CLI v1.5.22+）；支持回退读取官方 `agy` `statusLine` 本地快照 |
+## 已内置的 17 个国内外服务
+| 分类 | 已内置服务 | 展示指标 | 接入方式 |
+|---|---|---|---|
+| **国外 AI Agent / 订阅** | **Codex** / **Gemini** / **Antigravity** | 5 小时 / 每周 / Credits | 本地 OAuth / 浏览器 cURL / 官方 `agy` CLI |
+| | **Claude / Claude Code** | 5 小时 / 每周 / Opus & Sonnet | 本地 `~/.claude/.credentials.json` 或浏览器 cURL |
+| | **Cursor** | 套餐额度 / 按量扩展 | 浏览器 cURL / Cookie |
+| | **GitHub Copilot** | Premium 请求 / Chat / 补全 | GitHub Token |
+| | **OpenRouter** | 剩余 USD 余额 / Key 限额 | API Key |
+| | **Manus** | 可用积分 / 每日刷新积分 | 浏览器 cURL / Cookie |
+| **国内 Coding Plan / 积分** | **Kimi Code / Moonshot** | Coding Plan 5h & 每周 / API 余额 | API Key（支持 Coding Plan / 国内 / 国际） |
+| | **MiniMax（海螺）** | Coding Plan 5h & 每周配额 | API Token 或浏览器 cURL（支持 `.cn` / `.io`） |
+| | **智谱 GLM / Z.ai** | Coding Plan 5h / MCP 次数 | API Key（支持 `bigmodel.cn` / `api.z.ai`） |
+| | **DeepSeek（深度求索）** | 总余额 / 充值 / 赠送余额 | API Key |
+| | **硅基流动 SiliconFlow** | 总余额 / 充值 / 赠送（CNY/USD） | API Key（支持 `.cn` / `.com`） |
+| | **腾讯 WorkBuddy** | 月度积分额度与订阅套餐 | 浏览器 cURL（自动提取 Chrome UA） |
+| | **字节 Trae CN** | 套餐积分用量与剩余积分 | 浏览器 cURL / Cookie |
+| | **小米 MiMo** | Token Plan 积分套餐 | Token Plan Key（支持 `cn` / `sgp`） |
+| **通用网关与自定义扩展** | **One-API / New-API 中转站** | 剩余额度 / 已用比例 | 自定义 Base URL + API Key |
+| | **本地自定义插件** | 任意自定义指标 | 放入 `%USERPROFILE%\.ai-usage-island\plugins\*.js` |
 
 ## 快速开始
-
-### 环境要求
-- Windows 10 / 11
-- Node.js 20+
-
-### 安装与运行
 ```powershell
 git clone https://github.com/susu19970507/ai-usage-island.git
 cd ai-usage-island
 npm install
 npm start
 ```
-
-> **静默启动（无命令行黑窗）**：直接双击根目录的 `launch.vbs`。  
-> **开机自启**：在灵动岛「设置 → 开机自启」或系统托盘右键菜单开启即可。
-
-### Antigravity CLI 可选安装
-如果本机尚未安装官方 `agy` CLI（v1.5.22+），在 PowerShell 中运行：
-```powershell
-irm https://antigravity.google/cli/install.ps1 | iex
-agy
-```
-如需使用官方 `statusLine` 被动接收快照，可在灵动岛「设置 → statusLine 配置」一键复制配置片段并合并到 `~/.gemini/antigravity-cli/settings.json`。
-
-## 快捷键与托盘
-- `Alt + Shift + U`：随时展开 / 收起灵动岛
-- **系统托盘图标**：内核颜色随所有客户端中的最高占用率自动切换（绿 `<60%` / 琥珀 `60–84%` / 红 `≥85%`），右键可切换自动隐藏、游戏免打扰、刷新频率与开机自启。
-
-## 编写自定义客户端插件
-将 `.js` 文件放入 `%USERPROFILE%\.ai-usage-island\plugins\`（完整模板见 [plugins/example.plugin.js.template](./plugins/example.plugin.js.template)）：
-
-```js
-module.exports = {
-  id: 'my-agent',
-  name: 'My Agent',
-  shortName: 'AGT',
-  accent: '#a855f7',
-  enabledByDefault: true,
-  async fetch({ fetch, config }) {
-    return {
-      ok: true,
-      plan: 'Pro',
-      windows: [
-        { id: '5h', title: '5 小时', usedPercent: 32, resetsAt: new Date(Date.now() + 3600_000).toISOString() },
-      ],
-    };
-  },
-};
-```
-保存后在灵动岛「设置 → 重载」即可生效。
-
-## 运行测试
-```powershell
-npm test
-```
-
-## 隐私与安全说明
-- 所有配置、缓存与凭据仅存储在你本机的 `%USERPROFILE%\.ai-usage-island\` 目录中，无任何遥测或第三方服务器中转。
-- 不解密或读取其他浏览器/桌面应用的加密 Cookie 数据库，不探测未公开的本地内部服务端口。
+- **静默启动（无黑窗）**：双击 `launch.vbs`。
+- **全局快捷键**：`Alt + Shift + U` 随时唤出 / 收起灵动岛。
+- **运行单元测试**：`npm test`。
 
 ## License
 [MIT](./LICENSE)

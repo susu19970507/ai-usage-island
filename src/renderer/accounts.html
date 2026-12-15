@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>账号与排版中心 - AI 用量灵动岛</title>
+  <link rel="stylesheet" href="./accounts.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Left Navigation Rail -->
+    <aside class="rail">
+      <div class="rail-brand">
+        <span class="brand-dot"></span>
+        <div>
+          <div class="brand-name">AI 用量灵动岛</div>
+          <div class="brand-sub">账号与自定义排版中心</div>
+        </div>
+      </div>
+
+      <nav class="rail-nav">
+        <button class="nav-item active" data-tab="add">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+          <span>添加账号</span>
+          <span class="nav-count" id="count-catalog">0</span>
+        </button>
+        <button class="nav-item" data-tab="accounts">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="4" rx="1.2"/><rect x="2.2" y="9.2" width="11.6" height="4" rx="1.2"/></svg>
+          <span>已添加账号</span>
+          <span class="nav-count" id="count-accounts">0</span>
+        </button>
+        <button class="nav-item" data-tab="layout">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="5" height="11" rx="1.2"/><rect x="9" y="2.5" width="5" height="5" rx="1.2"/><rect x="9" y="9.5" width="5" height="4" rx="1.2"/></svg>
+          <span>灵动岛排版</span>
+        </button>
+      </nav>
+
+      <div class="rail-footer">
+        <button class="rail-action" id="btn-open-plugins">打开自定义插件目录</button>
+        <button class="rail-action" id="btn-reload-plugins">重载本地插件</button>
+        <div class="security-note">凭据经 Windows DPAPI 加密存本机，绝不上传第三方</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- TAB 1: Add Account (Provider Catalog + Right Form Drawer) -->
+      <section class="tab-panel active" id="tab-add">
+        <div class="panel-head">
+          <div>
+            <h1>添加 AI Agent / 套餐账号</h1>
+            <p class="subtitle">覆盖国外主流 AI Agent、国内 Coding Plan / 积分订阅及通用 One-API 中转站，同一服务支持绑定多个账号</p>
+          </div>
+          <div class="search-wrap">
+            <input type="search" id="catalog-search" placeholder="搜索 Codex / Kimi / MiniMax / 智谱 / DeepSeek…" />
+          </div>
+        </div>
+
+        <div class="category-bar" id="category-bar"></div>
+
+        <div class="catalog-split">
+          <div class="catalog-grid" id="catalog-grid"></div>
+
+          <aside class="config-pane" id="config-pane">
+            <div class="empty-pane" id="empty-pane">
+              <div class="empty-icon">+</div>
+              <div class="empty-title">在左侧选择一个服务</div>
+              <div class="empty-desc">支持 API Key、浏览器 cURL/Cookie 与本地凭据自动发现，添加前可一键实时验证连通性</div>
+            </div>
+
+            <form class="account-form hidden" id="account-form">
+              <div class="form-head">
+                <div class="form-provider">
+                  <span class="badge-lg" id="form-badge"></span>
+                  <div>
+                    <div class="form-title" id="form-title"></div>
+                    <div class="form-desc" id="form-desc"></div>
+                  </div>
+                </div>
+                <button type="button" class="ghost-sm hidden" id="btn-cancel-edit">取消编辑</button>
+              </div>
+
+              <div class="field">
+                <label for="f-label">显示名称（备注）</label>
+                <input id="f-label" type="text" placeholder="如：主力 Plus、公司 MiniMax、备用号" />
+              </div>
+
+              <div class="field hidden" id="wrap-region">
+                <label for="f-region">站点 / 套餐类型</label>
+                <select id="f-region"></select>
+              </div>
+
+              <div class="field hidden" id="wrap-authmode">
+                <label>接入方式</label>
+                <div class="seg-row" id="f-authmode-group"></div>
+              </div>
+
+              <div class="field hidden" id="wrap-baseurl">
+                <label for="f-baseurl">网关地址 (Base URL)</label>
+                <input id="f-baseurl" type="url" placeholder="https://your-relay.example.com" />
+              </div>
+
+              <div class="field hidden" id="wrap-localpath">
+                <label for="f-localpath">本地路径（选填）</label>
+                <input id="f-localpath" type="text" placeholder="留空自动检测默认路径" />
+              </div>
+
+              <div class="field hidden" id="wrap-apikey">
+                <div class="label-row">
+                  <label for="f-apikey">API Key / Token</label>
+                  <button type="button" class="link-sm hidden" id="btn-open-key-page">打开控制台获取 Key ↗</button>
+                </div>
+                <input id="f-apikey" type="password" autocomplete="off" placeholder="sk-..." />
+                <div class="field-hint hidden" id="hint-keep-secret">编辑模式：留空表示保留当前已加密保存的密钥</div>
+              </div>
+
+              <div class="field hidden" id="wrap-cookie">
+                <div class="label-row">
+                  <label for="f-cookie">浏览器 cURL / Cookie</label>
+                  <div class="inline-btns">
+                    <button type="button" class="link-sm" id="btn-open-cookie-page">1. 打开用量页 ↗</button>
+                    <button type="button" class="link-sm accent" id="btn-paste-cookie">2. 从剪贴板粘贴</button>
+                  </div>
+                </div>
+                <div class="cookie-guide" id="cookie-guide"></div>
+                <textarea id="f-cookie" rows="4" placeholder="粘贴 Copy as cURL (bash / cmd) / PowerShell / 请求标头 / Cookie…"></textarea>
+                <div class="field-hint hidden" id="hint-keep-cookie">编辑模式：留空表示保留当前已保存的会话 Cookie</div>
+              </div>
+
+              <div class="check-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="f-pinned" />
+                  <span>置顶到紧凑胶囊栏（优先显示）</span>
+                </label>
+              </div>
+
+              <div class="test-box hidden" id="test-box"></div>
+
+              <div class="form-actions">
+                <button type="button" class="btn-secondary" id="btn-test">测试连接</button>
+                <button type="submit" class="btn-primary" id="btn-save">验证并添加</button>
+              </div>
+            </form>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 2: Manage & Reorder Accounts -->
+      <section class="tab-panel" id="tab-accounts">
+        <div class="panel-head">
+          <div>
+            <h1>已添加账号与排序</h1>
+            <p class="subtitle">拖拽卡片左侧手柄或点击上下箭头即可自定义灵动岛展示顺序；星标置顶的账号会优先出现在顶部紧凑胶囊中</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn-secondary" id="btn-refresh-all">全部刷新</button>
+            <button class="btn-primary" id="btn-goto-add">+ 添加账号</button>
+          </div>
+        </div>
+
+        <div class="account-list" id="account-list"></div>
+      </section>
+
+      <!-- TAB 3: Layout Customizer -->
+      <section class="tab-panel" id="tab-layout">
+        <div class="panel-head">
+          <div>
+            <h1>灵动岛自定义排版</h1>
+            <p class="subtitle">所有修改立即同步到桌面顶部灵动岛，边调边看效果</p>
+          </div>
+          <button class="btn-secondary" id="btn-preview-island">唤出灵动岛预览</button>
+        </div>
+
+        <div class="layout-grid">
+          <div class="setting-card">
+            <div class="sc-title">网格列数</div>
+            <div class="sc-desc">账号较多时推荐开启「双列网格」，展开后横向并排一眼看全</div>
+            <div class="seg-row" id="lay-columns">
+              <button type="button" class="seg-pill" data-val="1">单列（紧凑 392px）</button>
+              <button type="button" class="seg-pill" data-val="2">双列网格（宽屏 652px）</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="sc-title">卡片密度</div>
+            <div class="sc-desc">控制每张卡片的信息量与行距</div>
+            <div class="seg-row" id="lay-density">
+              <button type="button" class="seg-pill" data-val="normal">标准</button>
+              <button type="button" class="seg-pill" data-val="compact">紧凑</button>
+              <button type="button" class="seg-pill" data-val="minimal">极简单行</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="sc-title">顶部停靠位置</div>
+            <div class="sc-desc">适配不同显示器与顶部栏习惯</div>
+            <div class="seg-row" id="lay-position">
+              <button type="button" class="seg-pill" data-val="left">左上偏左</button>
+              <button type="button" class="seg-pill" data-val="center">顶部正中</button>
+              <button type="button" class="seg-pill" data-val="right">右上偏右</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="sc-title">卡片分组模式</div>
+            <div class="sc-desc">自由拖拽排序，或按国外 Agent / 国内套餐 / 网关自动分组</div>
+            <div class="seg-row" id="lay-group">
+              <button type="button" class="seg-pill" data-val="false">自由拖拽排序</button>
+              <button type="button" class="seg-pill" data-val="true">按分类自动分组</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
+            <div class="sc-head-row">
+              <div class="sc-title">背景不透明度</div>
+              <span class="sc-value" id="val-opacity">96%</span>
+            </div>
+            <div class="sc-desc">调高不透明度可彻底避免背后深色网页文字透出</div>
+            <input type="range" id="lay-opacity" min="85" max="100" step="1" value="96" />
+          </div>
+
+          <div class="setting-card">
+            <div class="sc-head-row">
+              <div class="sc-title">紧凑胶囊最多显示项数</div>
+              <span class="sc-value" id="val-compact-max">3 项</span>
+            </div>
+            <div class="sc-desc">星标置顶账号优先；超出项数展开后查看</div>
+            <input type="range" id="lay-compact-max" min="1" max="5" step="1" value="3" />
+            <label class="checkbox-label" style="margin-top:8px;">
+              <input type="checkbox" id="lay-show-balance" />
+              <span>在紧凑胶囊中显示余额型账号（如 DS ¥48）</span>
+            </label>
+          </div>
+
+          <div class="setting-card full-span">
+            <div class="sc-title">行为与系统集成</div>
+            <div class="toggle-grid">
+              <label class="toggle-tile">
+                <span>自动隐藏模式</span>
+                <input type="checkbox" id="cfg-autohide" />
+              </label>
+              <label class="toggle-tile">
+                <span>游戏 / 全屏自动免打扰</span>
+                <input type="checkbox" id="cfg-gamednd" />
+              </label>
+              <label class="toggle-tile">
+                <span>开机自动启动</span>
+                <input type="checkbox" id="cfg-autostart" />
+              </label>
+              <div class="toggle-tile">
+                <span>自动刷新频率</span>
+                <select id="cfg-interval">
+                  <option value="60">每 1 分钟</option>
+                  <option value="180">每 3 分钟</option>
+                  <option value="300">每 5 分钟</option>
+                  <option value="600">每 10 分钟</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="./accounts.js"></script>
+</body>
+</html>
