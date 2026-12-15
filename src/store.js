@@ -23,6 +23,7 @@ const DEFAULT_LAYOUT = {
   groupByCategory: false,  // false (manual drag order) | true (group by category)
   compactMaxItems: 3,      // 2..5
   showBalanceInCompact: true,
+  showCountdownInCompact: true,
 };
 
 const DEFAULT_CONFIG = {
@@ -77,6 +78,7 @@ function normalizeLayout(raw) {
     groupByCategory: Boolean(src.groupByCategory),
     compactMaxItems,
     showBalanceInCompact: src.showBalanceInCompact !== false,
+    showCountdownInCompact: src.showCountdownInCompact !== false,
   };
 }
 

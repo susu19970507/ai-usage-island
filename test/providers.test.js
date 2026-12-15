@@ -17,6 +17,7 @@ const dom = require('../src/providers/domestic');
 const httpUtils = require('../src/providers/http-utils');
 const secrets = require('../src/secrets');
 const store = require('../src/store');
+const countdown = require('../src/renderer/countdown');
 
 describe('Codex provider', () => {
   it('maps primary and secondary windows, plan, and credits', () => {
@@ -507,5 +508,25 @@ describe('Domestic & international provider parsers', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('formats live per-second countdowns for days, hours, minutes, soon highlight, and expired', () => {
+    const now = Date.parse('2026-12-16T00:00:00Z');
+    const d2 = countdown.formatLiveCountdown('2026-12-18T07:05:09Z', now);
+    assert.equal(d2.text, '2天 07:05:09 后重置');
+    assert.equal(d2.soon, false);
+    assert.equal(d2.expired, false);
+
+    const h4 = countdown.formatLiveCountdown('2026-12-16T04:08:03Z', now);
+    assert.equal(h4.text, '04:08:03 后重置');
+    assert.equal(h4.shortText, '04:08:03');
+
+    const m10 = countdown.formatLiveCountdown('2026-12-16T00:10:05Z', now);
+    assert.equal(m10.text, '10:05 后重置');
+    assert.equal(m10.soon, true);
+
+    const exp = countdown.formatLiveCountdown('2026-12-15T23:59:55Z', now);
+    assert.equal(exp.expired, true);
+    assert.equal(exp.text, '已重置 · 同步中');
   });
 });

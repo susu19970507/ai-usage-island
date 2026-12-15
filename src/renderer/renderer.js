@@ -55,6 +55,7 @@ let state = {
       groupByCategory: false,
       compactMaxItems: 3,
       showBalanceInCompact: true,
+      showCountdownInCompact: true,
     },
   },
   updatedAt: null,
@@ -63,6 +64,9 @@ let state = {
 let settingsOpen = false;
 let alertTimer = null;
 let dragCardId = null;
+const autoRefreshedResets = new Set();
+
+const { formatLiveCountdown, formatRelativeTime } = window.IslandCountdown;
 
 function toneForUsed(usedPercent) {
   if (typeof usedPercent !== 'number' || !Number.isFinite(usedPercent)) return 'muted';
@@ -95,31 +99,57 @@ function overallTone() {
   return toneForUsed(max);
 }
 
-function formatCountdown(isoString) {
-  if (!isoString) return '';
-  const target = new Date(isoString).getTime();
-  if (!Number.isFinite(target)) return '';
-  const diffSec = Math.floor((target - Date.now()) / 1000);
-  if (diffSec <= 0) return '即将重置';
-  const days = Math.floor(diffSec / 86400);
-  const hours = Math.floor((diffSec % 86400) / 3600);
-  const mins = Math.floor((diffSec % 3600) / 60);
-  if (days > 0) return `${days}天${hours}时后重置`;
-  if (hours > 0) return `${hours}时${mins}分后重置`;
-  return `${Math.max(1, mins)}分后重置`;
+function findNearestReset(providers) {
+  let best = null;
+  const now = Date.now();
+  for (const p of providers) {
+    if (!p.enabled || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
+    for (const w of p.snapshot.windows) {
+      if (!w.resetsAt) continue;
+      // Prefer active or exhausted windows (>0% used), or fallback to any upcoming reset
+      const ts = new Date(w.resetsAt).getTime();
+      if (!Number.isFinite(ts) || ts <= now - 15_000) continue;
+      const priority = w.usedPercent >= 85 ? 0 : w.usedPercent > 0 ? 1 : 2;
+      if (!best || priority < best.priority || (priority === best.priority && ts < best.ts)) {
+        best = { ts, iso: w.resetsAt, accountId: p.id, priority };
+      }
+    }
+  }
+  return best;
 }
 
-function formatRelative(isoString) {
-  if (!isoString) return '等待同步…';
-  const ts = new Date(isoString).getTime();
-  if (!Number.isFinite(ts)) return '等待同步…';
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 15) return '刚刚更新';
-  if (diffSec < 60) return `${diffSec} 秒前更新`;
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins} 分钟前更新`;
-  const hours = Math.floor(mins / 60);
-  return `${hours} 小时前更新`;
+function tickLiveCountdowns() {
+  if (state.mode === 'hidden') return;
+  const now = Date.now();
+
+  document.querySelectorAll('[data-resets-at]').forEach((el) => {
+    const iso = el.dataset.resetsAt;
+    if (!iso) return;
+    const info = formatLiveCountdown(iso, now);
+    if (!info) return;
+
+    const isCompact = el.dataset.countdownStyle === 'compact';
+    const textEl = el.querySelector('.cd-text') || el;
+    const nextText = isCompact ? info.shortText : info.text;
+    if (textEl.textContent !== nextText) textEl.textContent = nextText;
+
+    el.classList.toggle('soon', info.soon && !info.expired);
+    el.classList.toggle('expired', info.expired);
+
+    // Automatically refresh that account once the countdown hits zero
+    if (info.expired && el.dataset.accountId) {
+      const key = `${el.dataset.accountId}:${iso}`;
+      if (!autoRefreshedResets.has(key)) {
+        autoRefreshedResets.add(key);
+        window.islandAPI.refreshProvider(el.dataset.accountId);
+      }
+    }
+  });
+
+  if (state.mode === 'expanded' && footerUpdatedEl.dataset.updatedAt) {
+    const rel = formatRelativeTime(footerUpdatedEl.dataset.updatedAt, now);
+    if (footerUpdatedEl.textContent !== rel) footerUpdatedEl.textContent = rel;
+  }
 }
 
 function formatPercent(usedPercent) {
@@ -200,6 +230,22 @@ function renderCompact() {
     `);
   });
 
+  if (lay.showCountdownInCompact !== false) {
+    const nearest = findNearestReset(state.providers);
+    if (nearest) {
+      const cd = formatLiveCountdown(nearest.iso);
+      if (cd) {
+        parts.push(`
+          <span class="compact-sep"></span>
+          <span class="compact-countdown ${cd.soon ? 'soon' : ''}" data-resets-at="${escapeHtml(nearest.iso)}" data-account-id="${escapeHtml(nearest.accountId)}" data-countdown-style="compact" title="最近一次额度重置倒计时">
+            <span>⏱</span>
+            <span class="cd-text">${escapeHtml(cd.shortText)}</span>
+          </span>
+        `);
+      }
+    }
+  }
+
   if (enabled.length > ordered.length) {
     parts.push(`<span class="compact-sep"></span><span class="compact-chip"><span class="compact-name">+${enabled.length - ordered.length}</span></span>`);
   }
@@ -240,14 +286,18 @@ function renderCard(p) {
     if (shownWins.length > 0) {
       const rows = shownWins.map((w) => {
         const tone = toneForUsed(w.usedPercent);
-        const resetText = formatCountdown(w.resetsAt) || w.subtitle || w.resetDescription || '';
+        const cd = w.resetsAt ? formatLiveCountdown(w.resetsAt) : null;
+        const staticSub = !cd ? (w.subtitle || w.resetDescription || '') : '';
         const barWidth = Math.max(2, Math.min(100, w.usedPercent));
+        const resetHtml = cd
+          ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}"><span class="tick-dot"></span><span class="cd-text">${escapeHtml(cd.text)}</span></span>`
+          : (staticSub ? `<span class="win-reset">${escapeHtml(staticSub)}</span>` : '');
         return `
           <div class="win-row">
             <div class="win-meta">
               <span class="win-label">${escapeHtml(w.title)}</span>
               <span class="win-right">
-                ${resetText ? `<span class="win-reset">${escapeHtml(resetText)}</span>` : ''}
+                ${resetHtml}
                 <span class="win-pct tone-${tone}">${escapeHtml(formatPercent(w.usedPercent))}</span>
               </span>
             </div>
@@ -402,7 +452,9 @@ function renderAll() {
     .filter(Boolean)
     .sort()
     .pop();
-  footerUpdatedEl.textContent = formatRelative(latest || state.updatedAt);
+  const latestTs = latest || state.updatedAt || '';
+  footerUpdatedEl.dataset.updatedAt = latestTs;
+  footerUpdatedEl.textContent = formatRelativeTime(latestTs);
 
   requestAnimationFrame(reportIslandRect);
 }
@@ -525,9 +577,8 @@ const ro = new ResizeObserver(() => reportIslandRect());
 ro.observe(islandEl);
 islandEl.addEventListener('transitionend', reportIslandRect);
 
-setInterval(() => {
-  if (state.mode === 'expanded') renderAll();
-}, 15_000);
+// Smooth 1-second in-place countdown tick (no DOM rebuilds, zero CPU when hidden)
+setInterval(tickLiveCountdowns, 1000);
 
 window.islandAPI.onUsageUpdate((payload) => {
   state.providers = payload.providers || [];

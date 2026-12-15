@@ -69,6 +69,7 @@ const valOpacity = document.getElementById('val-opacity');
 const layCompactMax = document.getElementById('lay-compact-max');
 const valCompactMax = document.getElementById('val-compact-max');
 const layShowBalance = document.getElementById('lay-show-balance');
+const layShowCountdown = document.getElementById('lay-show-countdown');
 const cfgAutohide = document.getElementById('cfg-autohide');
 const cfgGameDnd = document.getElementById('cfg-gamednd');
 const cfgAutostart = document.getElementById('cfg-autostart');
@@ -332,6 +333,7 @@ function renderLayoutPanel() {
   valCompactMax.textContent = `${cm} 项`;
 
   layShowBalance.checked = lay.showBalanceInCompact !== false;
+  layShowCountdown.checked = lay.showCountdownInCompact !== false;
   cfgAutohide.checked = Boolean(state.config.autoHide);
   cfgGameDnd.checked = state.config.gameAutoDnd !== false;
   cfgAutostart.checked = Boolean(state.config.autoStart);
@@ -534,6 +536,7 @@ layCompactMax.addEventListener('input', () => {
   patchLayout({ compactMaxItems: Number(layCompactMax.value) });
 });
 layShowBalance.addEventListener('change', () => patchLayout({ showBalanceInCompact: layShowBalance.checked }));
+layShowCountdown.addEventListener('change', () => patchLayout({ showCountdownInCompact: layShowCountdown.checked }));
 
 cfgAutohide.addEventListener('change', () => window.islandAPI.updateConfig({ autoHide: cfgAutohide.checked }));
 cfgGameDnd.addEventListener('change', () => window.islandAPI.updateConfig({ gameAutoDnd: cfgGameDnd.checked }));
