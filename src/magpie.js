@@ -32,16 +32,33 @@ function count(n) {
 }
 
 function empty() {
-  return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
+  return {
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
+    calls: 0, ttftSum: 0, ttftCalls: 0, flowMs: 0, flowOut: 0,
+  };
 }
 
 function add(to, row) {
+  const out = count(row.out);
   to.input += count(row.in);
-  to.output += count(row.out);
+  to.output += out;
   to.cacheRead += count(row.cache_read);
   to.cacheWrite += count(row.cache_write);
+  to.reasoning += count(row.reasoning);
   // A failed attempt handed on to another provider isn't a second request.
-  if (!row.handed_on) to.calls++;
+  if (!row.handed_on) {
+    to.calls++;
+    const ttft = count(row.ttft_ms);
+    if (ttft > 0) {
+      to.ttftSum += ttft;
+      to.ttftCalls++;
+    }
+  }
+  const flow = count(row.flow_ms);
+  if (flow > 0 && out > 0) {
+    to.flowMs += flow;
+    to.flowOut += out;
+  }
 }
 
 function localDay(d) {
@@ -99,7 +116,8 @@ function modelQuota(source, model) {
 function aggregate(now, quotas) {
   const today = localDay(new Date(now));
   const periods = [1, 7, 30].map(days => ({
-    ...empty(), days, series: Array.from({ length: days === 1 ? 24 : days }, () => ({ input: 0, output: 0 })),
+    ...empty(), days,
+    series: Array.from({ length: days === 1 ? 24 : days }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 })),
     models: new Map(),
   }));
   let skipped = 0;
@@ -123,6 +141,8 @@ function aggregate(now, quotas) {
       const bucket = period.series[period.days === 1 ? time.getHours() : period.days - 1 - age];
       bucket.input += count(row.in);
       bucket.output += count(row.out);
+      bucket.cacheRead += count(row.cache_read);
+      if (!row.handed_on) bucket.calls++;
       let group = period.models.get(id);
       if (!group) {
         group = { ...empty(), provider, model, accounts: new Map() };
@@ -137,11 +157,26 @@ function aggregate(now, quotas) {
       add(group.accounts.get(slot), row);
     }
   }
+  function finalizeStats(item) {
+    item.avgTtftMs = item.ttftCalls > 0 ? Math.round(item.ttftSum / item.ttftCalls) : null;
+    item.tokPerSec = item.flowMs > 0 && item.flowOut > 0
+      ? Math.round((item.flowOut * 1000 / item.flowMs) * 10) / 10
+      : null;
+    delete item.ttftSum;
+    delete item.ttftCalls;
+    delete item.flowMs;
+    delete item.flowOut;
+  }
   function finish() {
     const byVolume = (a, b) => b.input + b.output - a.input - a.output || b.calls - a.calls;
     for (const period of periods) {
+      finalizeStats(period);
       period.models = Array.from(period.models.values()).sort(byVolume);
-      for (const group of period.models) group.accounts = Array.from(group.accounts.values()).sort(byVolume);
+      for (const group of period.models) {
+        finalizeStats(group);
+        group.accounts = Array.from(group.accounts.values()).sort(byVolume);
+        for (const acc of group.accounts) finalizeStats(acc);
+      }
     }
     return { ok: true, readAt: now, skipped, periods };
   }

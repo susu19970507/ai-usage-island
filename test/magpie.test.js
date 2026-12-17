@@ -30,13 +30,16 @@ describe('Local Magpie usage', () => {
     assert.deepEqual(periods.map(p => p.days), [1, 7, 30]);
     assert.deepEqual(periods.map(p => p.calls), [1, 3, 5]);
     assert.deepEqual(periods.map(p => p.series.length), [24, 7, 30]);
-    assert.deepEqual(periods[0].series[0], { input: 10, output: 3 });
+    assert.deepEqual(periods[0].series[0], { input: 10, output: 3, cacheRead: 80, calls: 1 });
     assert.equal(periods[1].series[0].input, 10);
     for (const p of periods) {
       assert.equal(p.input + p.output, 13 * p.calls);
       assert.equal(p.cacheRead, 80 * p.calls);
       assert.equal(p.cacheWrite, 7 * p.calls);
+      assert.equal(p.reasoning, 2 * p.calls);
       assert.equal(p.series.reduce((s, v) => s + v.output, 0), p.output);
+      assert.equal(p.series.reduce((s, v) => s + v.cacheRead, 0), p.cacheRead);
+      assert.equal(p.series.reduce((s, v) => s + v.calls, 0), p.calls);
     }
   });
 
@@ -120,5 +123,21 @@ describe('Local Magpie usage', () => {
     assert.deepEqual(await get(), { ok: false, reason: 'missing' });
     const unavailable = createReader(() => { throw new Error('private path'); });
     assert.deepEqual(await unavailable(), { ok: false, reason: 'read' });
+  });
+
+  it('aggregates reasoning tokens, average TTFT, and output throughput while ignoring handed-on attempts', async t => {
+    const { read } = setup(t, [
+      { ...request, out: 100, reasoning: 40, ttft_ms: 800, flow_ms: 2000 },
+      { ...request, out: 200, reasoning: 60, ttft_ms: 1200, flow_ms: 3000 },
+      { ...request, out: 0, ttft_ms: 9000, flow_ms: 5000, handed_on: true },
+    ]);
+    const [p] = (await read()).periods;
+    assert.equal(p.calls, 2);
+    assert.equal(p.reasoning, 100);
+    assert.equal(p.avgTtftMs, 1000);
+    assert.equal(p.tokPerSec, 60);
+    assert.equal(p.models[0].avgTtftMs, 1000);
+    assert.equal(p.models[0].tokPerSec, 60);
+    assert.equal(p.models[0].reasoning, 100);
   });
 });

@@ -7,6 +7,54 @@ window.IslandTokens = (() => {
   const volume = v => v.input + v.output;
   const fmt = n => compact.format(n);
 
+  const PROVIDER_META = {
+    anthropic: { name: 'Anthropic', color: '#d97757' },
+    claude: { name: 'Claude', color: '#d97757' },
+    openai: { name: 'OpenAI', color: '#10a37f' },
+    codex: { name: 'Codex', color: '#10a37f' },
+    google: { name: 'Google', color: '#4285f4' },
+    gemini: { name: 'Gemini', color: '#8b5cf6' },
+    antigravity: { name: 'Antigravity', color: '#4285f4' },
+    deepseek: { name: 'DeepSeek', color: '#3b82f6' },
+    minimax: { name: 'MiniMax', color: '#f43f5e' },
+    kimi: { name: 'Kimi', color: '#0ea5e9' },
+    moonshot: { name: 'Moonshot', color: '#0ea5e9' },
+    zai: { name: '智谱 GLM', color: '#2563eb' },
+    zhipu: { name: '智谱 GLM', color: '#2563eb' },
+    glm: { name: '智谱 GLM', color: '#2563eb' },
+    openrouter: { name: 'OpenRouter', color: '#a855f7' },
+    siliconflow: { name: '硅基流动', color: '#7c3aed' },
+    cursor: { name: 'Cursor', color: '#06b6d4' },
+    copilot: { name: 'Copilot', color: '#6366f1' },
+    mimo: { name: '小米 MiMo', color: '#f97316' },
+    traecn: { name: 'Trae CN', color: '#10b981' },
+    workbuddy: { name: 'WorkBuddy', color: '#14b8a6' },
+    'wps-lingxi': { name: 'WPS 灵犀', color: '#38bdf8' },
+    raccoon: { name: 'Raccoon', color: '#f59e0b' },
+    qwen: { name: '通义千问', color: '#6366f1' },
+    volcengine: { name: '火山引擎', color: '#3b82f6' },
+    doubao: { name: '豆包', color: '#3b82f6' },
+  };
+
+  function providerInfo(slug) {
+    const key = String(slug || '').toLowerCase();
+    if (PROVIDER_META[key]) return PROVIDER_META[key];
+    for (const [k, meta] of Object.entries(PROVIDER_META)) {
+      if (key.includes(k)) return { name: slug, color: meta.color };
+    }
+    return { name: slug || '其他网关', color: '' };
+  }
+
+  function cacheHitRate(v) {
+    const denom = (v.input || 0) + (v.cacheRead || 0);
+    return denom > 0 && (v.cacheRead || 0) > 0 ? (v.cacheRead * 100) / denom : null;
+  }
+
+  function formatLatency(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return '';
+    return ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + 's' : Math.round(ms) + 'ms';
+  }
+
   function windowName(w) {
     if (w.name === 'Daily pool') return '每日积分池';
     if (w.name === 'Credits') return '积分总计';
@@ -18,10 +66,58 @@ window.IslandTokens = (() => {
     if (w.unlimited) return '不限量';
     if (w.percent != null) return '余 ' + exact.format(+w.percent.toFixed(1)) + '%';
     const unit = w.unit === 'credits' ? '积分' : w.unit;
-    return '余 ' + exact.format(w.left) + (w.limit ? ' / ' + exact.format(w.limit) : '') + ' ' + unit;
+    return '余 ' + exact.format(w.left) + (w.limit ? ' / ' + exact.format(w.limit) : '') + (unit ? ' ' + unit : '');
   }
 
-  function create({ escapeHtml: esc, glyph, reportIslandRect, closeSettings }) {
+  function windowLeftPercent(w) {
+    if (!w || w.unlimited) return 100;
+    if (w.percent != null) return w.percent;
+    if (w.limit > 0 && w.left != null) return (100 * w.left) / w.limit;
+    return null;
+  }
+
+  function toneForLeft(left, expired) {
+    if (expired || left == null) return 'muted';
+    if (left <= 15) return 'danger';
+    if (left <= 40) return 'warn';
+    return 'ok';
+  }
+
+  function quotaSummary(m, now) {
+    const accounts = m.accounts.filter(a => a.quota);
+    if (!accounts.length) return { text: '未报告额度', tone: 'muted', sortVal: -1 };
+
+    const fresh = accounts.filter(a => a.quota.at && now - a.quota.at <= 3600000 && a.quota.at <= now);
+    if (m.accounts.length > 1 && accounts.length > 1) {
+      let minLeft = Infinity;
+      for (const a of fresh) {
+        const w = a.quota.windows.find(x => x.scope) || a.quota.windows[0];
+        if (!w || (w.resetsAt && w.resetsAt <= now)) continue;
+        const lp = windowLeftPercent(w);
+        if (lp != null && lp < minLeft) minLeft = lp;
+      }
+      const hasMin = Number.isFinite(minLeft);
+      const tone = !fresh.length ? 'warn' : hasMin ? toneForLeft(minLeft, false) : 'ok';
+      const suffix = hasMin ? ' · 最低余 ' + exact.format(+minLeft.toFixed(1)) + '%' : '';
+      return { text: accounts.length + ' 账号' + suffix, tone, sortVal: hasMin ? minLeft : 101 };
+    }
+
+    const first = accounts[0].quota;
+    const win = first.windows.find(w => w.scope) || first.windows[0];
+    if (!first.at || now - first.at > 3600000 || first.at > now) {
+      return { text: '历史额度', tone: 'warn', sortVal: -0.5 };
+    }
+    if (!win) return { text: '余额 ' + first.balance, tone: 'balance', sortVal: 101 };
+    if (win.resetsAt && win.resetsAt <= now) return { text: '额度待更新', tone: 'ok', sortVal: 100 };
+
+    const left = windowLeftPercent(win);
+    const tone = win.unlimited ? 'ok' : toneForLeft(left, false);
+    const scope = win.scope ? '模型' : '共享';
+    const label = scope + (first.windows.length > 1 ? ' ' + windowName(win) : '') + ' · ' + quotaText(win);
+    return { text: label, tone, sortVal: left ?? 101 };
+  }
+
+  function create({ escapeHtml: esc, glyph, formatLiveCountdown, reportIslandRect, closeSettings }) {
     const byId = id => document.getElementById(id);
     const panel = byId('token-view');
     const range = byId('token-range');
@@ -30,121 +126,406 @@ window.IslandTokens = (() => {
     const tokens = byId('btn-tokens');
     const overview = byId('btn-overview');
     const active = () => !panel.hidden;
+
     let days = 1;
+    let chartMetric = 'tokens'; // 'tokens' | 'cache' | 'calls'
+    let providerFilter = 'all'; // 'all' | '__quota__' | <provider slug>
+    let sortBy = 'tokens';      // 'tokens' | 'calls' | 'cache' | 'quota'
+    let searchQuery = '';
     let data;
     let visible = false;
     let loading = false;
     let interval;
 
+    function bucketValue(v) {
+      if (chartMetric === 'cache') return v.cacheRead || 0;
+      if (chartMetric === 'calls') return v.calls || 0;
+      return volume(v);
+    }
+
+    function bucketLabel(i) {
+      if (days === 1) return String(i).padStart(2, '0') + ':00';
+      const d = new Date(data.readAt);
+      d.setDate(d.getDate() - days + 1 + i);
+      return (d.getMonth() + 1) + '/' + d.getDate();
+    }
+
+    function defaultReadout(p) {
+      const peak = Math.max(0, ...p.series.map(bucketValue));
+      const unit = chartMetric === 'calls' ? ' 次' : '';
+      const parts = [];
+      if (peak > 0) parts.push('峰值 ' + (chartMetric === 'calls' ? exact.format(peak) : fmt(peak)) + unit);
+      else parts.push(days === 1 ? '按小时统计' : `近 ${days} 天统计`);
+      if (p.avgTtftMs) parts.push('首字 ' + formatLatency(p.avgTtftMs));
+      if (p.tokPerSec) parts.push(p.tokPerSec + ' t/s');
+      return parts.join(' · ');
+    }
+
+    function barReadout(v, i) {
+      const lbl = bucketLabel(i);
+      const parts = [lbl];
+      if (chartMetric === 'cache') {
+        parts.push('缓存 ' + fmt(v.cacheRead || 0));
+        if (volume(v) > 0) parts.push('用量 ' + fmt(volume(v)));
+      } else if (chartMetric === 'calls') {
+        parts.push(exact.format(v.calls || 0) + ' 次调用');
+        if (volume(v) > 0) parts.push('用量 ' + fmt(volume(v)));
+      } else {
+        parts.push('输入 ' + fmt(v.input));
+        parts.push('输出 ' + fmt(v.output));
+        if (v.cacheRead > 0) parts.push('缓存 ' + fmt(v.cacheRead));
+      }
+      if (chartMetric !== 'calls' && v.calls > 0) parts.push(exact.format(v.calls) + ' 次');
+      return parts.join(' · ');
+    }
+
     function chart(period) {
-      const peak = Math.max(1, ...period.series.map(volume));
+      const peak = Math.max(1, ...period.series.map(bucketValue));
       const axis = [];
       const marks = days === 1 ? [0, 6, 12, 18, 23] : days === 7 ? [0, 2, 4, 6] : [0, 7, 14, 21, 29];
+      const nowIdx = days === 1 ? new Date(data.readAt).getHours() : period.series.length - 1;
       const bars = period.series.map((v, i) => {
-        const d = new Date(data.readAt);
-        d.setDate(d.getDate() - days + 1 + i);
-        const label = days === 1 ? i + ':00' : (d.getMonth() + 1) + '/' + d.getDate();
-        if (marks.includes(i)) axis.push('<span>' + label + '</span>');
-        const tip = label + ' · 输入 ' + exact.format(v.input) + ' · 输出 ' + exact.format(v.output);
-        return `<span title="${tip}"><i style="height:${100 * v.output / peak}%"></i><b style="height:${100 * v.input / peak}%"></b></span>`;
+        const lbl = bucketLabel(i);
+        const isNow = i === nowIdx;
+        if (marks.includes(i)) axis.push(`<span class="${isNow ? 'is-now' : ''}">${lbl}</span>`);
+        const val = bucketValue(v);
+        const tip = lbl + ' · 输入 ' + exact.format(v.input) + ' · 输出 ' + exact.format(v.output) +
+          (v.cacheRead ? ' · 缓存 ' + exact.format(v.cacheRead) : '') +
+          (v.calls ? ' · ' + exact.format(v.calls) + ' 次' : '');
+        let inner = '';
+        if (chartMetric === 'tokens') {
+          const outH = v.output > 0 ? Math.max(2, (100 * v.output) / peak) : 0;
+          const inH = v.input > 0 ? Math.max(2, (100 * v.input) / peak) : 0;
+          const scale = outH + inH > 100 ? 100 / (outH + inH) : 1;
+          inner = `<i style="height:${(outH * scale).toFixed(2)}%"></i><b style="height:${(inH * scale).toFixed(2)}%"></b>`;
+        } else {
+          const h = val > 0 ? Math.max(4, (100 * val) / peak) : 0;
+          inner = `<b class="is-${chartMetric}" style="height:${Math.min(100, h).toFixed(2)}%"></b>`;
+        }
+        return `<span class="tk-bar ${isNow ? 'is-now' : ''} ${val > 0 ? 'has-val' : ''}" data-bar-idx="${i}" title="${esc(tip)}">${inner}</span>`;
       });
-      return `<div class="tk-chart" role="img" aria-label="${days === 1 ? '按小时' : '按天'}统计输入与输出">${bars.join('')}</div>
+      return `
+        <div class="tk-chart-head">
+          <span class="tk-readout" id="tk-readout">${esc(defaultReadout(period))}</span>
+          <div class="tk-metric-seg" role="group" aria-label="趋势指标">
+            <button data-metric="tokens" aria-pressed="${chartMetric === 'tokens'}">用量</button>
+            <button data-metric="cache" aria-pressed="${chartMetric === 'cache'}">缓存</button>
+            <button data-metric="calls" aria-pressed="${chartMetric === 'calls'}">次数</button>
+          </div>
+        </div>
+        <div class="tk-chart metric-${chartMetric}" role="img" aria-label="${days === 1 ? '按小时' : '按天'}趋势图">${bars.join('')}</div>
         <div class="tk-axis" aria-hidden="true">${axis.join('')}</div>`;
     }
 
     function summary(p) {
+      const total = volume(p);
+      const hit = cacheHitRate(p);
+      const avgPerCall = p.calls > 0 ? total / p.calls : 0;
+      const legendItems = [
+        `<span class="lg-in" title="输入 ${exact.format(p.input)}">输入 <b>${fmt(p.input)}</b></span>`,
+        `<span class="lg-out" title="输出 ${exact.format(p.output)}">输出 <b>${fmt(p.output)}</b></span>`,
+      ];
+      if (p.reasoning > 0) {
+        legendItems.push(`<span class="lg-reason" title="推理/思考 Token ${exact.format(p.reasoning)}（单列统计）">推理 <b>${fmt(p.reasoning)}</b></span>`);
+      }
+      legendItems.push(
+        `<span class="lg-cache" title="缓存读取 ${exact.format(p.cacheRead)}${p.cacheWrite ? ' · 缓存写入 ' + exact.format(p.cacheWrite) : ''}，不计入总量">缓存读 <b>${fmt(p.cacheRead)}</b></span>`
+      );
+      if (p.cacheWrite > 0) {
+        legendItems.push(`<span class="lg-cache" title="缓存写入 ${exact.format(p.cacheWrite)}">缓存写 <b>${fmt(p.cacheWrite)}</b></span>`);
+      }
+
       return `<div class="tk-hero">
         <div class="tk-top">
-          <div><strong title="${exact.format(volume(p))}">${fmt(volume(p))}</strong> Tokens</div>
-          <span>${exact.format(p.calls)} 次调用</span>
+          <div class="tk-total-group">
+            <strong title="${exact.format(total)} Tokens">${fmt(total)}</strong>
+            <span class="tk-unit">Tokens</span>
+            ${avgPerCall > 0 ? `<span class="tk-avg" title="平均每次调用消耗">均 ${fmt(avgPerCall)}/次</span>` : ''}
+          </div>
+          <div class="tk-badges">
+            ${hit != null ? `<span class="tk-hit-pill" title="缓存读取 / (输入 + 缓存读取)">命中 ${hit.toFixed(1)}%</span>` : ''}
+            <span class="tk-calls-pill">${exact.format(p.calls)} 次</span>
+          </div>
         </div>
         ${chart(p)}
-        <div class="tk-legend">
-          <span title="输入 ${exact.format(p.input)}">输入 <b>${fmt(p.input)}</b></span>
-          <span title="输出 ${exact.format(p.output)}">输出 <b>${fmt(p.output)}</b></span>
-          <span title="缓存读取 ${exact.format(p.cacheRead)} · 写入 ${exact.format(p.cacheWrite)}，均不计入总量">缓存读取 <b>${fmt(p.cacheRead)}</b></span>
-        </div>
+        <div class="tk-legend">${legendItems.join('')}</div>
       </div>`;
     }
 
-    function windowRow(w) {
+    function windowRow(w, now) {
       const name = windowName(w);
       const label = w.scope ? '模型 · ' + w.scope : '共享';
-      const left = w.percent ?? (w.limit ? 100 * w.left / w.limit : null);
-      const expired = w.resetsAt && w.resetsAt <= Date.now();
-      const reset = w.resetsAt ? '重置时间 ' + time.format(w.resetsAt) : '';
-      const tone = expired || left == null ? 'muted' : left <= 15 ? 'danger' : left <= 40 ? 'warn' : 'ok';
-      const bar = left == null ? '' : `<div class="tk-track tone-${tone}"><i style="width:${Math.min(100, left)}%"></i></div>`;
-      return `<div class="tk-quota" title="${reset}">
-        <div><span>${esc(label)} · ${esc(name)}</span><b>${expired ? '已到重置时间' : esc(quotaText(w))}</b></div>
+      const left = windowLeftPercent(w);
+      const expired = Boolean(w.resetsAt && w.resetsAt <= now);
+      const iso = w.resetsAt ? new Date(w.resetsAt).toISOString() : '';
+      const cd = iso && formatLiveCountdown ? formatLiveCountdown(iso, now) : null;
+      const resetTip = w.resetsAt ? '重置时间 ' + time.format(w.resetsAt) : '';
+      const tone = w.unlimited ? 'ok' : toneForLeft(left, expired);
+      const bar = left == null || w.unlimited ? '' : `<div class="tk-track tone-${tone}"><i style="width:${Math.min(100, left)}%"></i></div>`;
+      const cdHtml = cd
+        ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${esc(iso)}" data-countdown-style="compact" title="${esc(resetTip)}">${glyph('clock')}<span class="cd-text">${esc(cd.shortText)}</span></span>`
+        : '';
+      return `<div class="tk-quota" title="${esc(resetTip)}">
+        <div class="tk-quota-head">
+          <span class="tk-quota-name">${esc(label)} · ${esc(name)}</span>
+          <span class="tk-quota-right">
+            ${cdHtml}
+            <b class="tone-${tone}">${expired ? '已到重置时间' : esc(quotaText(w))}</b>
+          </span>
+        </div>
         ${expired ? '' : bar}
       </div>`;
     }
 
-    function accountRow(a, multiple) {
+    function accountRow(a, multiple, now) {
       const q = a.quota;
       if (!q) return `<div class="tk-missing">${multiple ? fmt(volume(a)) + ' Tokens · ' : ''}暂无匹配的额度快照</div>`;
       const stamp = q.at ? time.format(q.at) : '时间未知';
-      const stale = !q.at || Date.now() - q.at > 3600000 || q.at > Date.now();
+      const stale = !q.at || now - q.at > 3600000 || q.at > now;
       return `<div class="tk-account">
         <div><b>账号 ${q.slot}${multiple ? ' · ' + fmt(volume(a)) + ' Tokens' : ''}</b>
         <span class="${stale ? 'tk-stale' : ''}">${stale ? '旧快照' : '快照'} ${stamp}</span></div>
         ${q.balance ? '<div class="tk-balance">账号余额 ' + esc(q.balance) + '</div>' : ''}
-        ${q.windows.map(windowRow).join('')}
+        ${q.windows.map(w => windowRow(w, now)).join('')}
       </div>`;
     }
 
-    function modelRow(m, total, open) {
-      const share = total ? volume(m) * 100 / total : 0;
-      const accounts = m.accounts.filter(a => a.quota);
-      const first = accounts[0]?.quota;
-      const win = first?.windows.find(w => w.scope) || first?.windows[0];
-      let hint = '未报告额度';
-      if (accounts.length && m.accounts.length > 1) hint = accounts.length + ' 个账号 · 查看额度';
-      else if (first) {
-        if (!first.at || Date.now() - first.at > 3600000 || first.at > Date.now()) hint = '历史额度';
-        else if (!win) hint = '余额 ' + first.balance;
-        else if (win.resetsAt && win.resetsAt <= Date.now()) hint = '额度待更新';
-        else {
-          const scope = win.scope ? '模型' : '共享';
-          hint = scope + (first.windows.length > 1 ? ' ' + windowName(win) : '') + ' · ' + quotaText(win);
-        }
-      }
-      const provider = m.provider === 'wps-lingxi' ? 'WPS 灵犀' : m.provider === 'raccoon' ? 'Raccoon' : m.provider;
+    function modelRow(m, total, open, now) {
+      const vol = volume(m);
+      const share = total ? (vol * 100) / total : 0;
+      const inRatio = vol > 0 ? (m.input * 100) / vol : 100;
+      const outRatio = Math.max(0, 100 - inRatio);
+      const qInfo = quotaSummary(m, now);
+      const pInfo = providerInfo(m.provider);
+      const hit = cacheHitRate(m);
+      const avgCall = m.calls > 0 ? vol / m.calls : 0;
       const key = esc(JSON.stringify([m.provider, m.model]));
+
+      const stats = [
+        `<div class="tk-stat"><span>输入</span><b title="${exact.format(m.input)}">${fmt(m.input)}</b></div>`,
+        `<div class="tk-stat"><span>输出</span><b title="${exact.format(m.output)}">${fmt(m.output)}</b></div>`,
+        `<div class="tk-stat"><span>缓存读${hit != null ? ' · ' + Math.round(hit) + '%' : ''}</span><b title="读取 ${exact.format(m.cacheRead)}${m.cacheWrite ? ' / 写入 ' + exact.format(m.cacheWrite) : ''}">${fmt(m.cacheRead)}</b></div>`,
+      ];
+      if (m.reasoning > 0) {
+        stats.push(`<div class="tk-stat"><span>推理</span><b title="${exact.format(m.reasoning)}">${fmt(m.reasoning)}</b></div>`);
+      }
+      if (m.cacheWrite > 0) {
+        stats.push(`<div class="tk-stat"><span>缓存写</span><b title="${exact.format(m.cacheWrite)}">${fmt(m.cacheWrite)}</b></div>`);
+      }
+      if (avgCall > 0) {
+        stats.push(`<div class="tk-stat"><span>均耗/次</span><b title="${exact.format(Math.round(avgCall))} Tokens/次">${fmt(avgCall)}</b></div>`);
+      }
+      if (m.tokPerSec || m.avgTtftMs) {
+        const labelText = m.tokPerSec ? '输出速率' : '首字延迟';
+        const valText = m.tokPerSec ? m.tokPerSec + ' t/s' : formatLatency(m.avgTtftMs);
+        const perfTip = [m.tokPerSec ? '均速 ' + m.tokPerSec + ' tok/s' : '', m.avgTtftMs ? '平均首字延迟 ' + formatLatency(m.avgTtftMs) : ''].filter(Boolean).join(' · ');
+        stats.push(`<div class="tk-stat"><span>${labelText}</span><b title="${esc(perfTip)}">${esc(valText)}</b></div>`);
+      }
+
+      const dotStyle = pInfo.color ? ` style="background:${pInfo.color}"` : '';
       return `<details class="tk-model" data-model="${key}" ${open ? 'open' : ''}>
         <summary>
-          <div class="tk-title"><b title="${esc(m.model)}">${esc(m.model)}</b>
-            <strong title="${exact.format(volume(m))} Tokens">${fmt(volume(m))}</strong>
+          <div class="tk-title">
+            <span class="tk-pdot"${dotStyle} aria-hidden="true"></span>
+            <b title="${esc(m.model)}">${esc(m.model)}</b>
+            <strong title="${exact.format(vol)} Tokens">${fmt(vol)}</strong>
             <span>${share < 0.1 && share > 0 ? '&lt;0.1' : +share.toFixed(1)}%</span>${glyph('down')}
           </div>
-          <div class="tk-share"><i style="width:${Math.min(100,share)}%"></i></div>
-          <div class="tk-meta" title="${esc(provider)} · ${esc(hint)}"><span>${esc(provider)} · ${exact.format(m.calls)} 次</span><span>${esc(hint)}</span></div>
+          <div class="tk-share" aria-hidden="true">
+            <span class="tk-share-fill" style="width:${Math.min(100, share).toFixed(2)}%">
+              <i class="is-in" style="width:${inRatio.toFixed(1)}%"></i>
+              <i class="is-out" style="width:${outRatio.toFixed(1)}%"></i>
+            </span>
+          </div>
+          <div class="tk-meta" title="${esc(pInfo.name)} · ${esc(qInfo.text)}">
+            <span class="tk-meta-left">${esc(pInfo.name)} · ${exact.format(m.calls)} 次${hit != null ? ' · 命中 ' + Math.round(hit) + '%' : ''}</span>
+            <span class="tk-qpill tone-${qInfo.tone}">${esc(qInfo.text)}</span>
+          </div>
         </summary>
         <div class="tk-info">
-          <div class="tk-split">输入 ${exact.format(m.input)}　输出 ${exact.format(m.output)}　缓存读取 ${exact.format(m.cacheRead)}</div>
-          ${m.accounts.map(a => accountRow(a, m.accounts.length > 1)).join('')}
+          <div class="tk-stats">${stats.join('')}</div>
+          ${m.accounts.map(a => accountRow(a, m.accounts.length > 1, now)).join('')}
         </div>
       </details>`;
+    }
+
+    function filterAndSort(models, now) {
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = models.filter(m => {
+        if (providerFilter === '__quota__' && !m.accounts.some(a => a.quota)) return false;
+        if (providerFilter !== 'all' && providerFilter !== '__quota__' && m.provider !== providerFilter) return false;
+        if (q) {
+          const pName = providerInfo(m.provider).name.toLowerCase();
+          if (!m.model.toLowerCase().includes(q) && !m.provider.toLowerCase().includes(q) && !pName.includes(q)) return false;
+        }
+        return true;
+      });
+      const list = [...filtered];
+      if (sortBy === 'calls') list.sort((a, b) => b.calls - a.calls || volume(b) - volume(a));
+      else if (sortBy === 'cache') list.sort((a, b) => b.cacheRead - a.cacheRead || volume(b) - volume(a));
+      else if (sortBy === 'quota') {
+        list.sort((a, b) => {
+          const qa = quotaSummary(a, now).sortVal;
+          const qb = quotaSummary(b, now).sortVal;
+          const aHas = qa >= 0;
+          const bHas = qb >= 0;
+          if (aHas !== bHas) return aHas ? -1 : 1;
+          return qa - qb || volume(b) - volume(a);
+        });
+      }
+      return list;
+    }
+
+    function buildControlsHtml(p) {
+      const provMap = new Map();
+      let withQuota = 0;
+      for (const m of p.models) {
+        if (m.accounts.some(a => a.quota)) withQuota++;
+        const cur = provMap.get(m.provider) || { provider: m.provider, count: 0, vol: 0 };
+        cur.count++;
+        cur.vol += volume(m);
+        provMap.set(m.provider, cur);
+      }
+      const providers = [...provMap.values()].sort((a, b) => b.vol - a.vol);
+      if (providerFilter !== 'all' && providerFilter !== '__quota__' && !provMap.has(providerFilter)) {
+        providerFilter = 'all';
+      }
+      if (providerFilter === '__quota__' && withQuota === 0) providerFilter = 'all';
+
+      let filtersHtml = '';
+      if (providers.length > 1 || (withQuota > 0 && withQuota < p.models.length)) {
+        const pills = [
+          `<button class="tk-chip" data-filter="all" aria-pressed="${providerFilter === 'all'}">全部 <em>${p.models.length}</em></button>`,
+        ];
+        if (withQuota > 0 && withQuota < p.models.length) {
+          pills.push(`<button class="tk-chip" data-filter="__quota__" aria-pressed="${providerFilter === '__quota__'}">有额度 <em>${withQuota}</em></button>`);
+        }
+        if (providers.length > 1) {
+          for (const pr of providers) {
+            const info = providerInfo(pr.provider);
+            const dot = info.color ? `<span class="tk-pdot" style="background:${info.color}"></span>` : '';
+            pills.push(`<button class="tk-chip" data-filter="${esc(pr.provider)}" aria-pressed="${providerFilter === pr.provider}">${dot}${esc(info.name)} <em>${pr.count}</em></button>`);
+          }
+        }
+        filtersHtml = `<div class="tk-filters" role="group" aria-label="按服务商筛选">${pills.join('')}</div>`;
+      }
+
+      const searchHtml = p.models.length >= 6
+        ? `<div class="tk-search-wrap">
+            ${glyph('search')}
+            <input type="search" id="tk-search-input" class="tk-search" placeholder="筛选模型或服务商…" value="${esc(searchQuery)}" autocomplete="off" spellcheck="false" />
+            <button class="tk-search-clear ${searchQuery ? '' : 'hidden'}" id="tk-search-clear" title="清空筛选">×</button>
+          </div>`
+        : '';
+
+      const sortHtml = p.models.length > 1
+        ? `<div class="tk-sort-group" role="group" aria-label="排序方式">
+            <button data-sort="tokens" aria-pressed="${sortBy === 'tokens'}">用量</button>
+            <button data-sort="calls" aria-pressed="${sortBy === 'calls'}">次数</button>
+            <button data-sort="cache" aria-pressed="${sortBy === 'cache'}">缓存</button>
+            ${withQuota > 0 ? `<button data-sort="quota" aria-pressed="${sortBy === 'quota'}">额度</button>` : ''}
+          </div>`
+        : '';
+
+      return `${filtersHtml}
+        <div class="tk-label">
+          <span id="tk-count-label"></span>
+          <div class="tk-label-right">
+            ${sortHtml}
+            ${p.models.length > 1 ? '<button class="tk-toggle-all" id="tk-toggle-all">展开全部</button>' : ''}
+          </div>
+        </div>
+        ${searchHtml}`;
+    }
+
+    function updateModelListOnly(p, reset = false) {
+      const listEl = byId('tk-list');
+      const countEl = byId('tk-count-label');
+      const toggleEl = byId('tk-toggle-all');
+      if (!listEl) return;
+      const now = Date.now();
+      const opened = reset ? new Set() : new Set([...listEl.querySelectorAll('details[open]')].map(el => el.dataset.model));
+      const shown = filterAndSort(p.models, now);
+      const total = volume(p);
+
+      if (countEl) {
+        countEl.textContent = shown.length === p.models.length
+          ? `Token 占比 · ${p.models.length} 个模型`
+          : `已筛选 · ${shown.length} / ${p.models.length} 个模型`;
+      }
+      if (shown.length === 0) {
+        listEl.innerHTML = '<div class="tk-empty tk-empty-inline">没有匹配的模型，试试切换筛选条件</div>';
+      } else {
+        listEl.innerHTML = shown.map(m => modelRow(
+          m,
+          total,
+          reset ? shown.length === 1 : opened.has(JSON.stringify([m.provider, m.model])),
+          now
+        )).join('');
+      }
+      if (toggleEl) {
+        const allOpen = shown.length > 0 && listEl.querySelectorAll('details[open]').length === shown.length;
+        toggleEl.textContent = allOpen ? '收起全部' : '展开全部';
+      }
+      reportIslandRect();
+    }
+
+    function currentPeriod() {
+      return data?.periods?.find(period => period.days === days) || null;
     }
 
     function render(reset = false) {
       if (!active()) return;
       const lastScroll = reset ? 0 : panel.scrollTop;
       const opened = new Set([...panel.querySelectorAll('details[open]')].map(el => el.dataset.model));
-      const p = data?.periods?.find(period => period.days === days);
+      const p = currentPeriod();
       if (!p) {
         const message = !data ? '正在汇总本机用量…' : data.reason === 'missing'
           ? '未找到 Magpie 记录，请检查本机用量目录。' : '读取用量失败，请检查目录和权限后刷新。';
         panel.innerHTML = '<div class="tk-empty">' + message + '</div>';
         status.textContent = data ? '未连接' : '读取中…';
+      } else if (p.models.length === 0) {
+        panel.innerHTML = summary(p) + '<div class="tk-empty">所选时段暂无调用记录</div>';
+        status.textContent = data.quotaError ? '额度快照读取失败' : data.skipped
+          ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
       } else {
+        // Keep active search input focused if user is typing during background refresh.
+        const searchFocused = document.activeElement?.id === 'tk-search-input';
+        const selStart = searchFocused ? document.activeElement.selectionStart : null;
+        const selEnd = searchFocused ? document.activeElement.selectionEnd : null;
+
+        panel.innerHTML = summary(p) + buildControlsHtml(p) + '<div class="tk-list" id="tk-list"></div>';
+        // Preserve opened models across full re-renders when not resetting.
+        const listEl = byId('tk-list');
+        const now = Date.now();
+        const shown = filterAndSort(p.models, now);
         const total = volume(p);
-        const list = p.models.map(m => modelRow(m, total, reset ? p.models.length === 1 :
-          opened.has(JSON.stringify([m.provider, m.model])))).join('');
-        panel.innerHTML = summary(p) + (list
-          ? `<div class="tk-label"><span>Token 占比 · ${p.models.length} 个模型</span><span>点击查看额度</span></div><div class="tk-list">${list}</div>`
-          : '<div class="tk-empty">所选时段暂无调用记录</div>');
+        const countEl = byId('tk-count-label');
+        const toggleEl = byId('tk-toggle-all');
+        if (countEl) {
+          countEl.textContent = shown.length === p.models.length
+            ? `Token 占比 · ${p.models.length} 个模型`
+            : `已筛选 · ${shown.length} / ${p.models.length} 个模型`;
+        }
+        listEl.innerHTML = shown.length
+          ? shown.map(m => modelRow(
+              m,
+              total,
+              reset ? shown.length === 1 : opened.has(JSON.stringify([m.provider, m.model])),
+              now
+            )).join('')
+          : '<div class="tk-empty tk-empty-inline">没有匹配的模型，试试切换筛选条件</div>';
+        if (toggleEl) {
+          const allOpen = shown.length > 0 && listEl.querySelectorAll('details[open]').length === shown.length;
+          toggleEl.textContent = allOpen ? '收起全部' : '展开全部';
+        }
+        if (searchFocused) {
+          const inp = byId('tk-search-input');
+          if (inp) {
+            inp.focus();
+            if (selStart != null && selEnd != null) inp.setSelectionRange(selStart, selEnd);
+          }
+        }
         status.textContent = data.quotaError ? '额度快照读取失败' : data.skipped
           ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
       }
@@ -193,16 +574,113 @@ window.IslandTokens = (() => {
       reportIslandRect();
     }
 
+    // Delegated interactive handlers inside #token-view
+    panel.addEventListener('click', e => {
+      const metricBtn = e.target.closest('[data-metric]');
+      if (metricBtn) {
+        const next = metricBtn.dataset.metric;
+        if (next && next !== chartMetric) {
+          chartMetric = next;
+          render(false);
+        }
+        return;
+      }
+
+      const filterBtn = e.target.closest('[data-filter]');
+      if (filterBtn) {
+        const next = filterBtn.dataset.filter;
+        if (next && next !== providerFilter) {
+          providerFilter = next;
+          panel.querySelectorAll('.tk-chip[data-filter]').forEach(b => b.setAttribute('aria-pressed', String(b === filterBtn)));
+          const p = currentPeriod();
+          if (p) updateModelListOnly(p, true);
+        }
+        return;
+      }
+
+      const sortBtn = e.target.closest('[data-sort]');
+      if (sortBtn) {
+        const next = sortBtn.dataset.sort;
+        if (next && next !== sortBy) {
+          sortBy = next;
+          panel.querySelectorAll('[data-sort]').forEach(b => b.setAttribute('aria-pressed', String(b === sortBtn)));
+          const p = currentPeriod();
+          if (p) updateModelListOnly(p, false);
+        }
+        return;
+      }
+
+      if (e.target.closest('#tk-search-clear')) {
+        searchQuery = '';
+        const inp = byId('tk-search-input');
+        const clr = byId('tk-search-clear');
+        if (inp) { inp.value = ''; inp.focus(); }
+        if (clr) clr.classList.add('hidden');
+        const p = currentPeriod();
+        if (p) updateModelListOnly(p, false);
+        return;
+      }
+
+      const toggleAll = e.target.closest('#tk-toggle-all');
+      if (toggleAll) {
+        const items = [...panel.querySelectorAll('#tk-list details.tk-model')];
+        if (!items.length) return;
+        const shouldOpen = items.some(d => !d.open);
+        items.forEach(d => { d.open = shouldOpen; });
+        toggleAll.textContent = shouldOpen ? '收起全部' : '展开全部';
+        reportIslandRect();
+      }
+    });
+
+    panel.addEventListener('input', e => {
+      if (e.target?.id !== 'tk-search-input') return;
+      searchQuery = e.target.value || '';
+      const clr = byId('tk-search-clear');
+      if (clr) clr.classList.toggle('hidden', !searchQuery);
+      const p = currentPeriod();
+      if (p) updateModelListOnly(p, false);
+    });
+
+    panel.addEventListener('mouseover', e => {
+      const bar = e.target.closest('.tk-bar[data-bar-idx]');
+      if (!bar) return;
+      const p = currentPeriod();
+      const idx = Number(bar.dataset.barIdx);
+      const readout = byId('tk-readout');
+      if (!p || !readout || !p.series[idx]) return;
+      readout.textContent = barReadout(p.series[idx], idx);
+      readout.classList.add('is-hover');
+    });
+
+    panel.addEventListener('mouseout', e => {
+      const chartEl = e.target.closest('.tk-chart');
+      if (!chartEl || chartEl.contains(e.relatedTarget)) return;
+      const p = currentPeriod();
+      const readout = byId('tk-readout');
+      if (!p || !readout) return;
+      readout.textContent = defaultReadout(p);
+      readout.classList.remove('is-hover');
+    });
+
     overview.addEventListener('click', () => select(false));
     tokens.addEventListener('click', () => select(true));
     range.addEventListener('click', e => {
       const button = e.target.closest('[data-days]');
       if (!button || days === Number(button.dataset.days)) return;
       days = Number(button.dataset.days);
+      providerFilter = 'all';
+      searchQuery = '';
       range.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
       render(true);
     });
-    panel.addEventListener('toggle', reportIslandRect, true);
+    panel.addEventListener('toggle', () => {
+      const toggleEl = byId('tk-toggle-all');
+      if (toggleEl) {
+        const items = [...panel.querySelectorAll('#tk-list details.tk-model')];
+        if (items.length) toggleEl.textContent = items.every(d => d.open) ? '收起全部' : '展开全部';
+      }
+      reportIslandRect();
+    }, true);
     return { active, refresh, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
   }
 

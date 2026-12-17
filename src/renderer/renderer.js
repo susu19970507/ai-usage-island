@@ -540,7 +540,7 @@ btnAddAccount.addEventListener('click', () => window.islandAPI.openAccountCenter
 btnLayoutStudio.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'layout' }));
 btnManageAccounts.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'accounts' }));
 const tokenView = window.IslandTokens.create({
-  escapeHtml, glyph, reportIslandRect,
+  escapeHtml, glyph, formatLiveCountdown, reportIslandRect,
   closeSettings() { settingsOpen = false; renderSettings(); },
 });
 btnRefresh.addEventListener('click', () => {
