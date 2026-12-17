@@ -2,6 +2,7 @@
 
 const islandEl = document.getElementById('island');
 const compactBarEl = document.getElementById('compact-bar');
+const expandedView = islandEl.querySelector('.view-expanded');
 const cardsEl = document.getElementById('cards');
 const footerUpdatedEl = document.getElementById('footer-updated');
 const alertPillEl = document.getElementById('alert-pill');
@@ -168,12 +169,27 @@ function escapeHtml(str) {
 }
 
 function reportIslandRect() {
-  const r = islandEl.getBoundingClientRect();
+  let width;
+  let height;
+  let y = 6;
+  if (state.mode === 'hidden') {
+    width = 132;
+    height = 6;
+    y = 0;
+  } else if (state.mode === 'compact') {
+    width = Math.min(compactBarEl.offsetWidth || 180, window.innerWidth - 30);
+    height = 36;
+  } else {
+    const targetW = state.config.layout?.columns === 2 ? 664 : 404;
+    width = Math.min(expandedView.offsetWidth || targetW, window.innerWidth - 30);
+    height = Math.min(expandedView.offsetHeight || 120, window.innerHeight - 23);
+  }
+  const x = Math.max(0, Math.round((window.innerWidth - width) / 2));
   window.islandAPI.reportRect({
-    x: Math.round(r.left),
-    y: Math.round(r.top),
-    width: Math.round(r.width),
-    height: Math.round(r.height),
+    x,
+    y,
+    width: Math.round(width),
+    height: Math.round(height),
   });
 }
 
@@ -515,7 +531,7 @@ function renderAll() {
   footerUpdatedEl.dataset.updatedAt = latestTs;
   footerUpdatedEl.textContent = formatRelativeTime(latestTs);
 
-  requestAnimationFrame(reportIslandRect);
+  reportIslandRect();
 }
 
 // --- Header & Drawer Events ---
@@ -534,7 +550,7 @@ btnPin.addEventListener('click', () => window.islandAPI.updateConfig({ pinned: !
 btnSettings.addEventListener('click', () => {
   settingsOpen = !settingsOpen;
   renderSettings();
-  requestAnimationFrame(reportIslandRect);
+  reportIslandRect();
 });
 
 segCols.addEventListener('click', (e) => {
@@ -642,14 +658,17 @@ cardsEl.addEventListener('dragend', () => {
 
 // The layers keep their natural size during the spring, so text never reflows
 // at intermediate widths. Only the actual hit surface animates.
-const expandedView = islandEl.querySelector('.view-expanded');
 const contentObserver = new ResizeObserver(() => {
   islandEl.style.setProperty('--panel-height', expandedView.offsetHeight + 'px');
   islandEl.style.setProperty('--pill-width', compactBarEl.offsetWidth + 'px');
+  reportIslandRect();
 });
 contentObserver.observe(expandedView);
 contentObserver.observe(compactBarEl);
-window.addEventListener('resize', renderCompact);
+window.addEventListener('resize', () => {
+  renderCompact();
+  reportIslandRect();
+});
 
 // Resize observer for pixel-accurate click-through hit box
 const ro = new ResizeObserver(() => reportIslandRect());
@@ -679,7 +698,7 @@ window.islandAPI.onModeChange(({ mode }) => {
     footerUpdatedEl.textContent = formatRelativeTime(footerUpdatedEl.dataset.updatedAt);
   }
   renderSettings();
-  requestAnimationFrame(reportIslandRect);
+  reportIslandRect();
 });
 
 window.islandAPI.onAlert((alert) => {
