@@ -202,8 +202,19 @@ function readRemainingFraction(bucket) {
   return null;
 }
 
-function parseQuotaSummaryGroups(groups) {
-  if (!Array.isArray(groups)) return [];
+function parseGroupModels(description) {
+  const raw = String(description || '').trim();
+  if (!raw) return [];
+  const cleaned = raw.replace(/^models?\s+(?:within|in)\s+this\s+group\s*[:：]\s*/i, '').trim();
+  if (!cleaned) return [];
+  return cleaned
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter((s) => s && s.length <= 64);
+}
+
+function parseQuotaSummaryGroups(groups, { includeModelGroups = false } = {}) {
+  if (!Array.isArray(groups)) return includeModelGroups ? { windows: [], modelGroups: [] } : [];
   const normalizedGroups = groups
     .map((g) => {
       const displayName = g.displayName ?? g.display_name ?? g.name ?? '';
@@ -227,6 +238,7 @@ function parseQuotaSummaryGroups(groups) {
 
       return {
         title: shortGroupTitle(displayName),
+        models: parseGroupModels(g.description),
         buckets,
       };
     })
@@ -234,7 +246,11 @@ function parseQuotaSummaryGroups(groups) {
     .sort((a, b) => groupSortRank(a.title) - groupSortRank(b.title));
 
   const windows = [];
+  const modelGroups = [];
   for (const g of normalizedGroups) {
+    if (g.models.length > 0) {
+      modelGroups.push({ title: g.title, models: g.models });
+    }
     const withCadence = g.buckets
       .map((b) => ({ bucket: b, cadence: detectCadence(b) }))
       .sort((a, b) => a.cadence.rank - b.cadence.rank);
@@ -254,10 +270,10 @@ function parseQuotaSummaryGroups(groups) {
       });
     }
   }
-  return windows;
+  return includeModelGroups ? { windows, modelGroups } : windows;
 }
 
-function parseAgyUsageJson(rawText) {
+function parseAgyUsageDetails(rawText) {
   const trimmed = String(rawText || '').trim();
   if (!trimmed) throw new Error('agy usage returned empty output');
   // Handle occasional non-JSON prefix lines by locating first JSON object.
@@ -292,11 +308,15 @@ function parseAgyUsageJson(rawText) {
     throw new Error('agy usage report missing quota groups');
   }
 
-  const windows = parseQuotaSummaryGroups(payload.groups);
+  const { windows, modelGroups } = parseQuotaSummaryGroups(payload.groups, { includeModelGroups: true });
   if (windows.length === 0) {
     throw new Error('agy usage report has no enabled quota buckets');
   }
-  return windows;
+  return { windows, modelGroups };
+}
+
+function parseAgyUsageJson(rawText) {
+  return parseAgyUsageDetails(rawText).windows;
 }
 
 function inferGroupForStatusLineId(bucketId) {
@@ -434,13 +454,14 @@ async function fetchAntigravity(ctx = {}) {
         };
       } else {
         const { stdout } = await runCommand(located.binary, ['usage', '--json'], CLI_TIMEOUT_MS, tempDir);
-        const windows = parseAgyUsageJson(stdout);
+        const { windows, modelGroups } = parseAgyUsageDetails(stdout);
         return {
           ...base,
           ok: true,
           source: 'agy-cli',
           plan: 'CLI',
           windows,
+          ...(modelGroups.length ? { modelGroups } : {}),
         };
       }
     } catch (err) {
@@ -493,6 +514,7 @@ module.exports = {
   fetch: fetchAntigravity,
   fetchAntigravity,
   parseAgyUsageJson,
+  parseAgyUsageDetails,
   parseStatusLineSnapshot,
   statusLineUsage,
   parseVersion,

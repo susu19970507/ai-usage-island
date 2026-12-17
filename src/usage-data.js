@@ -23,6 +23,16 @@ function usagePreview(snapshot) {
       'id', 'title', 'usedPercent', 'remainingAmount', 'resetsAt', 'windowMinutes', 'subtitle', 'resetDescription',
     ]));
   }
+  if (Array.isArray(snapshot.modelGroups)) {
+    const groups = snapshot.modelGroups
+      .filter(g => g && typeof g.title === 'string' && Array.isArray(g.models))
+      .map(g => ({
+        title: g.title.trim(),
+        models: g.models.filter(m => typeof m === 'string' && m.trim()).map(m => m.trim()),
+      }))
+      .filter(g => g.title && g.models.length > 0);
+    if (groups.length) out.modelGroups = groups;
+  }
   return out;
 }
 

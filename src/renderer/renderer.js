@@ -369,6 +369,17 @@ function renderCard(p) {
       blocks.push(`<div class="windows">${rows.join('')}</div>`);
     }
 
+    if (density !== 'minimal' && Array.isArray(snap.modelGroups) && snap.modelGroups.length > 0) {
+      const mRows = snap.modelGroups.map((g) => {
+        const joined = g.models.join(' · ');
+        return `<div class="model-group-row" title="${escapeHtml(g.title + '：' + joined)}">
+          <span class="mg-title">${escapeHtml(g.title)}</span>
+          <span class="mg-list">${escapeHtml(joined)}</span>
+        </div>`;
+      });
+      blocks.push(`<div class="model-groups">${mRows.join('')}</div>`);
+    }
+
     if (snap.stale) {
       const when = snap.source === 'statusline' && snap.capturedAt
         ? ' · 采集于 ' + new Date(snap.capturedAt).toLocaleString() : '';
@@ -573,6 +584,7 @@ btnLayoutStudio.addEventListener('click', () => window.islandAPI.openAccountCent
 btnManageAccounts.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'accounts' }));
 const tokenView = window.IslandTokens.create({
   escapeHtml, glyph, formatLiveCountdown, reportIslandRect,
+  getProviders: () => state.providers,
   closeSettings() { settingsOpen = false; renderSettings(); },
 });
 btnRefresh.addEventListener('click', () => {

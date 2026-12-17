@@ -241,6 +241,27 @@ describe('Antigravity provider', () => {
     assert.equal(windows[1].usedPercent, 60);
     assert.equal(windows[2].title, 'Claude/GPT · 每周');
     assert.equal(windows[2].usedPercent, 28);
+
+    const details = agy.parseAgyUsageDetails(
+      JSON.stringify({
+        groups: [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen',
+            buckets: [{ id: 'g5h', window: '5h', remaining_fraction: 0.6 }],
+          },
+          {
+            name: 'Claude and GPT models',
+            description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+            buckets: [{ id: '3pw', window: 'weekly', remaining_fraction: 0.2 }],
+          },
+        ],
+      })
+    );
+    assert.deepEqual(details.modelGroups, [
+      { title: 'Gemini', models: ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen'] },
+      { title: 'Claude/GPT', models: ['Claude Opus 5.5', 'Claude Sonnet 5.5'] },
+    ]);
   });
 
   it('parses direct groups payload and statusLine snapshots', () => {

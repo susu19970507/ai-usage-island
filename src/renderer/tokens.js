@@ -135,33 +135,112 @@ window.IslandTokens = (() => {
     return { text: label, tone, sortVal: left ?? 101 };
   }
 
-  function create({ escapeHtml: esc, glyph, formatLiveCountdown, reportIslandRect, closeSettings }) {
+  const SOURCES = [
+    { id: 'magpie', label: 'Magpie 网关', color: '#87e8ff', footer: 'Magpie · 本机网关', missing: '未找到 Magpie 记录，请检查本机用量目录。' },
+    { id: 'codex', label: 'Codex 本机', color: '#10a37f', footer: 'Codex · 本机日志（不含云端）', missing: '未找到本机 Codex 会话日志（~/.codex/sessions）。' },
+    { id: 'antigravity', label: 'Antigravity', color: '#4285f4', footer: 'Antigravity · 本机历史（非公开格式）', missing: '未找到本机 Antigravity 对话历史数据库。' },
+  ];
+
+  function buildProviderQuotaAccounts(sourceId, model, providers) {
+    if (sourceId !== 'codex' && sourceId !== 'antigravity') return [];
+    const targetPid = sourceId === 'codex' ? 'codex' : 'antigravity';
+    const matching = (providers || []).filter((p) => p.enabled && p.providerId === targetPid && p.snapshot?.ok);
+    if (!matching.length) return [];
+
+    const lowerModel = String(model.model || '').toLowerCase();
+    const isThirdParty = lowerModel.includes('claude') || lowerModel.includes('gpt');
+
+    return matching.map((p, idx) => {
+      const snap = p.snapshot;
+      const rawWins = Array.isArray(snap.windows) ? snap.windows : [];
+      const wins = rawWins
+        .filter((w) => {
+          if (sourceId !== 'antigravity') return true;
+          const title = String(w.title || '').toLowerCase();
+          if (isThirdParty) return title.includes('claude') || title.includes('gpt');
+          return title.includes('gemini') || (!title.includes('claude') && !title.includes('gpt'));
+        })
+        .map((w) => {
+          const resetMs = w.resetsAt ? Date.parse(w.resetsAt) : null;
+          const hasPct = typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent);
+          const cleanName = sourceId === 'antigravity'
+            ? String(w.title || '').replace(/^(?:Gemini|Claude\/GPT)\s*·\s*/i, '') || w.title
+            : (w.title || '额度');
+          return {
+            name: cleanName,
+            unit: '',
+            scope: sourceId === 'antigravity' ? (isThirdParty ? 'Claude/GPT' : 'Gemini') : '',
+            resetsAt: Number.isFinite(resetMs) ? resetMs : null,
+            percent: hasPct ? Math.max(0, Math.min(100, 100 - w.usedPercent)) : null,
+            left: !hasPct && Number.isFinite(w.remainingAmount) ? w.remainingAmount : null,
+          };
+        })
+        .filter((w) => w.percent != null || w.left != null);
+
+      const at = snap.updatedAt ? Date.parse(snap.updatedAt) : null;
+      const balance = typeof snap.credits === 'number' ? '$' + snap.credits.toFixed(2) : (snap.balance?.display || null);
+      if (!wins.length && !balance) return null;
+      return {
+        ...model,
+        quota: {
+          slot: idx + 1,
+          label: matching.length > 1 ? p.name : '',
+          at: Number.isFinite(at) ? at : Date.now(),
+          balance,
+          windows: wins,
+        },
+      };
+    }).filter(Boolean);
+  }
+
+  function create({ escapeHtml: esc, glyph, formatLiveCountdown, reportIslandRect, getProviders, closeSettings }) {
     const byId = id => document.getElementById(id);
     const panel = byId('token-view');
     const range = byId('token-range');
     const status = byId('token-status');
+    const sourceLabel = byId('token-source-label');
     const refreshButton = byId('btn-refresh');
     const tokens = byId('btn-tokens');
     const overview = byId('btn-overview');
     const active = () => !panel.hidden;
 
+    let source = 'magpie';      // 'magpie' | 'codex' | 'antigravity'
     let days = 1;
     let chartMetric = 'tokens'; // 'tokens' | 'cache' | 'calls'
     let providerFilter = 'all'; // 'all' | '__quota__' | <provider slug>
     let sortBy = 'tokens';      // 'tokens' | 'calls' | 'cache' | 'quota'
     let searchQuery = '';
+    const cacheBySource = Object.create(null);
     let data;
     let live;
     let lastLiveAt = 0;
     let liveRefreshTimer = null;
     let visible = false;
     let loading = false;
+    let reqSeq = 0;
     let interval;
 
+    function sourceMeta(id = source) {
+      return SOURCES.find((s) => s.id === id) || SOURCES[0];
+    }
+
+    function sourceTabsHtml() {
+      return `<div class="tk-sources" role="tablist" aria-label="Token 数据来源">${SOURCES.map((s) =>
+        `<button class="tk-src-btn" role="tab" data-source="${s.id}" aria-selected="${source === s.id}"><span class="tk-pdot" style="background:${s.color}"></span>${esc(s.label)}</button>`
+      ).join('')}</div>`;
+    }
+
+    function activeLiveRecord() {
+      if (source === 'magpie') return live?.ok && live.latest ? live : null;
+      if (data?.ok && data.latest) return { ok: true, latest: data.latest, rolling: null };
+      return null;
+    }
+
     function liveStripHtml(now = Date.now()) {
-      if (!live?.ok || !live.latest) return '';
-      const latest = live.latest;
-      const rolling = live.rolling;
+      const rec = activeLiveRecord();
+      if (!rec || !rec.latest) return '';
+      const latest = rec.latest;
+      const rolling = rec.rolling;
       const isLive = now - latest.at <= 60_000;
       const pInfo = providerInfo(latest.provider);
       const spd = latest.tokPerSec ?? rolling?.tokPerSec ?? null;
@@ -171,6 +250,7 @@ window.IslandTokens = (() => {
       if (latest.ttftMs) subParts.push('首字 ' + formatLatency(latest.ttftMs));
       if (rollSpd != null) subParts.push(`近1分 ${rolling.calls}次 · 均 ${rollSpd} t/s`);
       else if (rolling?.calls > 1) subParts.push(`近1分 ${rolling.calls} 次`);
+      else if (latest.cacheRead > 0 && source !== 'magpie') subParts.push('缓存读 ' + fmt(latest.cacheRead));
       const tip = [
         pInfo.name,
         latest.model,
@@ -208,17 +288,20 @@ window.IslandTokens = (() => {
         const tmp = document.createElement('div');
         tmp.innerHTML = html;
         existing.replaceWith(tmp.firstElementChild);
-      } else if (panel.firstElementChild) {
-        panel.insertAdjacentHTML('afterbegin', html);
+      } else {
+        const tabs = panel.querySelector('.tk-sources');
+        if (tabs) tabs.insertAdjacentHTML('afterend', html);
+        else if (panel.firstElementChild) panel.insertAdjacentHTML('afterbegin', html);
         reportIslandRect();
       }
     }
 
     function tickLive(now = Date.now()) {
-      if (!active() || !live?.ok || !live.latest) return;
+      const rec = activeLiveRecord();
+      if (!active() || !rec?.latest) return;
       const strip = byId('tk-live-strip');
       if (!strip) return;
-      const isLive = now - live.latest.at <= 60_000;
+      const isLive = now - rec.latest.at <= 60_000;
       const wasLive = strip.classList.contains('is-active');
       if (isLive !== wasLive) {
         patchLiveStrip(now);
@@ -226,7 +309,7 @@ window.IslandTokens = (() => {
       }
       const agoEl = byId('tk-live-ago');
       if (agoEl) {
-        const next = formatAgo(live.latest.at, now);
+        const next = formatAgo(rec.latest.at, now);
         if (agoEl.textContent !== next) agoEl.textContent = next;
       }
     }
@@ -236,7 +319,7 @@ window.IslandTokens = (() => {
       live = nextLive;
       const nextAt = nextLive?.ok && nextLive.latest ? nextLive.latest.at : 0;
       if (nextAt > lastLiveAt) lastLiveAt = nextAt;
-      if (active()) {
+      if (active() && source === 'magpie') {
         patchLiveStrip(Date.now());
         if (visible && nextAt > prevAt && prevAt > 0) {
           clearTimeout(liveRefreshTimer);
@@ -390,8 +473,9 @@ window.IslandTokens = (() => {
       if (!q) return `<div class="tk-missing">${multiple ? fmt(volume(a)) + ' Tokens · ' : ''}暂无匹配的额度快照</div>`;
       const stamp = q.at ? time.format(q.at) : '时间未知';
       const stale = !q.at || now - q.at > 3600000 || q.at > now;
+      const title = q.label || ('账号 ' + q.slot);
       return `<div class="tk-account">
-        <div><b>账号 ${q.slot}${multiple ? ' · ' + fmt(volume(a)) + ' Tokens' : ''}</b>
+        <div><b>${esc(title)}${multiple ? ' · ' + fmt(volume(a)) + ' Tokens' : ''}</b>
         <span class="${stale ? 'tk-stale' : ''}">${stale ? '旧快照' : '快照'} ${stamp}</span></div>
         ${q.balance ? '<div class="tk-balance">账号余额 ' + esc(q.balance) + '</div>' : ''}
         ${q.windows.map(w => windowRow(w, now)).join('')}
@@ -579,30 +663,43 @@ window.IslandTokens = (() => {
     }
 
     function currentPeriod() {
-      return data?.periods?.find(period => period.days === days) || null;
+      const raw = data?.periods?.find(period => period.days === days) || null;
+      if (!raw) return null;
+      if (source === 'magpie' || !getProviders) return raw;
+      const provs = getProviders();
+      return {
+        ...raw,
+        models: raw.models.map((m) => ({
+          ...m,
+          accounts: m.accounts?.length ? m.accounts : buildProviderQuotaAccounts(source, m, provs),
+        })),
+      };
     }
 
     function render(reset = false) {
       if (!active()) return;
+      const meta = sourceMeta();
+      if (sourceLabel) sourceLabel.textContent = meta.footer;
       const lastScroll = reset ? 0 : panel.scrollTop;
       const opened = new Set([...panel.querySelectorAll('details[open]')].map(el => el.dataset.model));
       const p = currentPeriod();
       if (!p) {
-        const message = !data ? '正在汇总本机用量…' : data.reason === 'missing'
-          ? '未找到 Magpie 记录，请检查本机用量目录。' : '读取用量失败，请检查目录和权限后刷新。';
-        panel.innerHTML = liveStripHtml() + '<div class="tk-empty">' + message + '</div>';
+        const message = !data ? `正在汇总${meta.label}用量…` : data.reason === 'missing'
+          ? meta.missing : '读取用量失败，请检查目录和权限后刷新。';
+        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + '<div class="tk-empty">' + message + '</div>';
         status.textContent = data ? '未连接' : '读取中…';
       } else if (p.models.length === 0) {
-        panel.innerHTML = liveStripHtml() + summary(p) + '<div class="tk-empty">所选时段暂无调用记录</div>';
-        status.textContent = data.quotaError ? '额度快照读取失败' : data.skipped
-          ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
+        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p) + '<div class="tk-empty">所选时段暂无调用记录</div>';
+        status.textContent = data.quotaError ? '额度快照读取失败' : data.partial
+          ? '部分历史文件读取受限' : data.skipped
+            ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
       } else {
         // Keep active search input focused if user is typing during background refresh.
         const searchFocused = document.activeElement?.id === 'tk-search-input';
         const selStart = searchFocused ? document.activeElement.selectionStart : null;
         const selEnd = searchFocused ? document.activeElement.selectionEnd : null;
 
-        panel.innerHTML = liveStripHtml() + summary(p) + buildControlsHtml(p) + '<div class="tk-list" id="tk-list"></div>';
+        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p) + buildControlsHtml(p) + '<div class="tk-list" id="tk-list"></div>';
         // Preserve opened models across full re-renders when not resetting.
         const listEl = byId('tk-list');
         const now = Date.now();
@@ -634,28 +731,39 @@ window.IslandTokens = (() => {
             if (selStart != null && selEnd != null) inp.setSelectionRange(selStart, selEnd);
           }
         }
-        status.textContent = data.quotaError ? '额度快照读取失败' : data.skipped
-          ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
+        status.textContent = data.quotaError ? '额度快照读取失败' : data.partial
+          ? '部分历史文件已跳过' : data.skipped
+            ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
       }
       panel.scrollTop = lastScroll;
       reportIslandRect();
     }
 
-    async function refresh() {
-      if (!active() || loading) return;
+    async function refresh(targetSource = source) {
+      if (!active()) return;
+      const seq = ++reqSeq;
       loading = true;
       refreshButton.classList.add('spinning');
       try {
-        const result = await window.islandAPI.getMagpieUsage();
-        const initial = !data?.ok;
-        data = result;
-        render(initial);
+        const result = targetSource === 'magpie' || !window.islandAPI.getLocalTokens
+          ? await window.islandAPI.getMagpieUsage()
+          : await window.islandAPI.getLocalTokens(targetSource);
+        const initial = !cacheBySource[targetSource]?.ok;
+        cacheBySource[targetSource] = result;
+        if (seq === reqSeq && targetSource === source) {
+          data = result;
+          render(initial);
+        }
       } catch {
-        data = { ok: false };
-        render();
+        if (seq === reqSeq && targetSource === source) {
+          data = { ok: false };
+          render();
+        }
       } finally {
-        loading = false;
-        if (active()) refreshButton.classList.remove('spinning');
+        if (seq === reqSeq) {
+          loading = false;
+          if (active()) refreshButton.classList.remove('spinning');
+        }
       }
     }
 
@@ -684,6 +792,20 @@ window.IslandTokens = (() => {
 
     // Delegated interactive handlers inside #token-view
     panel.addEventListener('click', e => {
+      const srcBtn = e.target.closest('[data-source]');
+      if (srcBtn) {
+        const next = srcBtn.dataset.source;
+        if (next && next !== source) {
+          source = next;
+          providerFilter = 'all';
+          searchQuery = '';
+          data = cacheBySource[source] || null;
+          render(true);
+          refresh(source);
+        }
+        return;
+      }
+
       const metricBtn = e.target.closest('[data-metric]');
       if (metricBtn) {
         const next = metricBtn.dataset.metric;
