@@ -66,6 +66,8 @@ let state = {
 let settingsOpen = false;
 let alertTimer = null;
 let dragCardId = null;
+let magpieLive = null;
+let compactHadLive = false;
 const autoRefreshedResets = new Set();
 let cardKey = '';
 
@@ -138,6 +140,13 @@ function tickLiveCountdowns() {
 
   if (advanceClock) renderCompact();
 
+  tokenView.tickLive(now);
+  const liveActiveNow = isCompactLiveActive(now);
+  if (liveActiveNow !== compactHadLive) {
+    renderCompact();
+    reportIslandRect();
+  }
+
   if (state.mode === 'expanded' && footerUpdatedEl.dataset.updatedAt) {
     const rel = formatRelativeTime(footerUpdatedEl.dataset.updatedAt, now);
     if (footerUpdatedEl.textContent !== rel) footerUpdatedEl.textContent = rel;
@@ -193,6 +202,10 @@ function reportIslandRect() {
   });
 }
 
+function isCompactLiveActive(now = Date.now()) {
+  return Boolean(magpieLive?.ok && magpieLive.latest && now - magpieLive.latest.at <= 45_000);
+}
+
 function renderCompact() {
   const lay = state.config.layout || {};
   const maxItems = lay.compactMaxItems || 3;
@@ -203,7 +216,11 @@ function renderCompact() {
     enabled = enabled.filter((p) => p.metricType !== 'balance');
   }
 
-  if (enabled.length === 0) {
+  const now = Date.now();
+  const showLive = isCompactLiveActive(now);
+  compactHadLive = showLive;
+
+  if (enabled.length === 0 && !showLive) {
     compactBarEl.innerHTML = `<span class="compact-chip"><span class="compact-name">${state.providers.some(p => p.enabled) ? '展开查看余额' : '展开添加账号'}</span></span>`;
     return;
   }
@@ -215,6 +232,21 @@ function renderCompact() {
   ].slice(0, maxItems);
 
   const parts = [];
+  if (showLive) {
+    const latest = magpieLive.latest;
+    const spd = latest.tokPerSec ?? magpieLive.rolling?.tokPerSec;
+    const shortName = window.IslandTokens?.shortModelName
+      ? window.IslandTokens.shortModelName(latest.model)
+      : latest.model.slice(0, 14);
+    const spdText = spd != null ? `${Math.round(spd)} t/s` : '活跃';
+    parts.push(`
+      <span class="compact-live" title="活跃模型 ${escapeHtml(latest.model)}${spd != null ? ' · ' + spd + ' tok/s' : ''}">
+        <span class="live-pulse" aria-hidden="true"></span>
+        <span class="compact-live-model">${escapeHtml(shortName)}</span>
+        <span class="compact-live-spd">${escapeHtml(spdText)}</span>
+      </span>
+    `);
+  }
   ordered.forEach((p) => {
     const maxUsed = maxUsedOfProvider(p);
     const balShort = p.snapshot?.ok && p.snapshot?.balance?.short ? p.snapshot.balance.short : null;
@@ -715,6 +747,16 @@ window.islandAPI.onAlert((alert) => {
   clearTimeout(alertTimer);
   alertTimer = setTimeout(() => alertPillEl.classList.add('hidden'), 12_000);
 });
+
+function handleMagpieLive(live) {
+  magpieLive = live;
+  tokenView.setLive(live);
+  renderCompact();
+  if (state.mode === 'compact') reportIslandRect();
+}
+
+window.islandAPI.onMagpieLive?.(handleMagpieLive);
+window.islandAPI.getMagpieLive?.().then(handleMagpieLive).catch(() => {});
 
 window.islandAPI.getInitialState().then((initial) => {
   state = { ...state, ...initial };

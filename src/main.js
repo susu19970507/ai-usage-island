@@ -34,7 +34,13 @@ const { StorageError } = require('./json-file');
 const { getSecret, setSecret } = require('./secrets');
 const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./providers/registry');
 const { resolveDraftCredentials, testConnection } = require('./account-test');
-const getMagpieUsage = require('./magpie').createReader();
+const magpie = require('./magpie');
+const getMagpieUsage = magpie.createReader();
+const magpieLive = magpie.createLiveWatcher(undefined, (live) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('magpie:live', live);
+  }
+});
 const { createWindowsDetector } = require('./dnd');
 const { UsageScheduler } = require('./scheduler');
 
@@ -751,6 +757,7 @@ function setupIpc() {
   });
 
   ipcMain.handle('island:magpie-usage', () => getMagpieUsage());
+  ipcMain.handle('island:magpie-live', () => magpieLive.getSnapshot());
   ipcMain.handle('island:refresh-all', () => scheduler.refreshAll({ manual: true }));
   ipcMain.handle('island:refresh-provider', (_e, accountId) => scheduler.refreshAccount(accountId, { manual: true }));
   ipcMain.handle('island:update-config', (_e, patch) => {
@@ -950,6 +957,7 @@ if (!gotLock) {
     createWindow();
     startCursorWatcher();
     scheduler.start();
+    magpieLive.start();
 
     globalShortcut.register(HOTKEY, () => toggleIsland());
 
@@ -963,6 +971,7 @@ if (!gotLock) {
     if (pollTimer) clearInterval(pollTimer);
     if (dndTimer) clearInterval(dndTimer);
     if (scheduler) scheduler.stop();
+    magpieLive.stop();
   });
 
   app.on('window-all-closed', (e) => {

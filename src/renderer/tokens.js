@@ -55,6 +55,24 @@ window.IslandTokens = (() => {
     return ms >= 1000 ? (ms / 1000).toFixed(ms >= 10000 ? 1 : 2) + 's' : Math.round(ms) + 'ms';
   }
 
+  function formatAgo(atMs, now = Date.now()) {
+    if (!Number.isFinite(atMs)) return '';
+    const sec = Math.max(0, Math.floor((now - atMs) / 1000));
+    if (sec < 3) return '刚刚';
+    if (sec < 60) return sec + '秒前';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return min + '分前';
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return hr + '时前';
+    return Math.floor(hr / 24) + '天前';
+  }
+
+  function shortModelName(name) {
+    const clean = String(name || '').trim();
+    if (clean.length <= 14) return clean;
+    return clean.replace(/^(claude|gemini|openai|deepseek|minimax|qwen)[-\s]+/i, '').slice(0, 14);
+  }
+
   function windowName(w) {
     if (w.name === 'Daily pool') return '每日积分池';
     if (w.name === 'Credits') return '积分总计';
@@ -133,9 +151,99 @@ window.IslandTokens = (() => {
     let sortBy = 'tokens';      // 'tokens' | 'calls' | 'cache' | 'quota'
     let searchQuery = '';
     let data;
+    let live;
+    let lastLiveAt = 0;
+    let liveRefreshTimer = null;
     let visible = false;
     let loading = false;
     let interval;
+
+    function liveStripHtml(now = Date.now()) {
+      if (!live?.ok || !live.latest) return '';
+      const latest = live.latest;
+      const rolling = live.rolling;
+      const isLive = now - latest.at <= 60_000;
+      const pInfo = providerInfo(latest.provider);
+      const spd = latest.tokPerSec ?? rolling?.tokPerSec ?? null;
+      const rollSpd = rolling?.calls > 1 && rolling?.tokPerSec ? rolling.tokPerSec : null;
+      const subParts = [];
+      if (latest.output > 0) subParts.push('本轮输出 +' + fmt(latest.output));
+      if (latest.ttftMs) subParts.push('首字 ' + formatLatency(latest.ttftMs));
+      if (rollSpd != null) subParts.push(`近1分 ${rolling.calls}次 · 均 ${rollSpd} t/s`);
+      else if (rolling?.calls > 1) subParts.push(`近1分 ${rolling.calls} 次`);
+      const tip = [
+        pInfo.name,
+        latest.model,
+        spd != null ? `本轮速率 ${spd} tok/s` : '',
+        rollSpd != null ? `近1分均速 ${rollSpd} tok/s` : '',
+        latest.ttftMs ? `首字延迟 ${formatLatency(latest.ttftMs)}` : '',
+      ].filter(Boolean).join(' · ');
+      const dotStyle = pInfo.color ? ` style="background:${pInfo.color}"` : '';
+      return `<div class="tk-live-strip ${isLive ? 'is-active' : ''}" id="tk-live-strip" data-live-at="${latest.at}" title="${esc(tip)}">
+        <div class="tk-live-top">
+          <div class="tk-live-left">
+            <span class="tk-live-dot ${isLive ? 'is-live' : ''}" aria-hidden="true"></span>
+            <span class="tk-live-tag">${isLive ? '活跃' : '最近'}</span>
+            <span class="tk-pdot"${dotStyle} aria-hidden="true"></span>
+            <b class="tk-live-model">${esc(latest.model)}</b>
+          </div>
+          <div class="tk-live-right">
+            ${spd != null ? `<span class="tk-live-spd">${spd} t/s</span>` : ''}
+            <span class="tk-live-ago" id="tk-live-ago">${esc(formatAgo(latest.at, now))}</span>
+          </div>
+        </div>
+        ${subParts.length ? `<div class="tk-live-sub">${esc(subParts.join(' · '))}</div>` : ''}
+      </div>`;
+    }
+
+    function patchLiveStrip(now = Date.now()) {
+      if (!active()) return;
+      const html = liveStripHtml(now);
+      const existing = byId('tk-live-strip');
+      if (!html) {
+        if (existing) { existing.remove(); reportIslandRect(); }
+        return;
+      }
+      if (existing) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        existing.replaceWith(tmp.firstElementChild);
+      } else if (panel.firstElementChild) {
+        panel.insertAdjacentHTML('afterbegin', html);
+        reportIslandRect();
+      }
+    }
+
+    function tickLive(now = Date.now()) {
+      if (!active() || !live?.ok || !live.latest) return;
+      const strip = byId('tk-live-strip');
+      if (!strip) return;
+      const isLive = now - live.latest.at <= 60_000;
+      const wasLive = strip.classList.contains('is-active');
+      if (isLive !== wasLive) {
+        patchLiveStrip(now);
+        return;
+      }
+      const agoEl = byId('tk-live-ago');
+      if (agoEl) {
+        const next = formatAgo(live.latest.at, now);
+        if (agoEl.textContent !== next) agoEl.textContent = next;
+      }
+    }
+
+    function setLive(nextLive) {
+      const prevAt = lastLiveAt;
+      live = nextLive;
+      const nextAt = nextLive?.ok && nextLive.latest ? nextLive.latest.at : 0;
+      if (nextAt > lastLiveAt) lastLiveAt = nextAt;
+      if (active()) {
+        patchLiveStrip(Date.now());
+        if (visible && nextAt > prevAt && prevAt > 0) {
+          clearTimeout(liveRefreshTimer);
+          liveRefreshTimer = setTimeout(() => { refresh(); }, 2200);
+        }
+      }
+    }
 
     function bucketValue(v) {
       if (chartMetric === 'cache') return v.cacheRead || 0;
@@ -482,10 +590,10 @@ window.IslandTokens = (() => {
       if (!p) {
         const message = !data ? '正在汇总本机用量…' : data.reason === 'missing'
           ? '未找到 Magpie 记录，请检查本机用量目录。' : '读取用量失败，请检查目录和权限后刷新。';
-        panel.innerHTML = '<div class="tk-empty">' + message + '</div>';
+        panel.innerHTML = liveStripHtml() + '<div class="tk-empty">' + message + '</div>';
         status.textContent = data ? '未连接' : '读取中…';
       } else if (p.models.length === 0) {
-        panel.innerHTML = summary(p) + '<div class="tk-empty">所选时段暂无调用记录</div>';
+        panel.innerHTML = liveStripHtml() + summary(p) + '<div class="tk-empty">所选时段暂无调用记录</div>';
         status.textContent = data.quotaError ? '额度快照读取失败' : data.skipped
           ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
       } else {
@@ -494,7 +602,7 @@ window.IslandTokens = (() => {
         const selStart = searchFocused ? document.activeElement.selectionStart : null;
         const selEnd = searchFocused ? document.activeElement.selectionEnd : null;
 
-        panel.innerHTML = summary(p) + buildControlsHtml(p) + '<div class="tk-list" id="tk-list"></div>';
+        panel.innerHTML = liveStripHtml() + summary(p) + buildControlsHtml(p) + '<div class="tk-list" id="tk-list"></div>';
         // Preserve opened models across full re-renders when not resetting.
         const listEl = byId('tk-list');
         const now = Date.now();
@@ -681,8 +789,8 @@ window.IslandTokens = (() => {
       }
       reportIslandRect();
     }, true);
-    return { active, refresh, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
+    return { active, refresh, setLive, tickLive, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
   }
 
-  return { create };
+  return { create, shortModelName };
 })();

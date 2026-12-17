@@ -55,7 +55,7 @@ function add(to, row) {
     }
   }
   const flow = count(row.flow_ms);
-  if (flow > 0 && out > 0) {
+  if (flow >= 80 && out >= 4) {
     to.flowMs += flow;
     to.flowOut += out;
   }
@@ -255,4 +255,228 @@ function createReader(locate = locateDirectory) {
   };
 }
 
-module.exports = { createReader, readUsage };
+const LIVE_TAIL_BYTES = 64 * 1024;
+const LIVE_ACTIVE_MS = 60 * 1000;
+const LIVE_POLL_MS = 1200;
+
+function round1(n) {
+  return Math.round(n * 10) / 10;
+}
+
+function parseLiveRows(text, now = Date.now()) {
+  const lines = String(text || '').split(/\r?\n/);
+  const rows = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed[0] !== '{') continue;
+    let row;
+    try { row = JSON.parse(trimmed.replace(/^\uFEFF/, '')); } catch { continue; }
+    if (!row || typeof row.t !== 'string') continue;
+    const at = Date.parse(row.t);
+    if (!Number.isFinite(at) || at > now + 5000) continue;
+    if (row.rejected || row.handed_on || (!row.provider && row.status >= 400)) continue;
+    const output = count(row.out);
+    const flowMs = count(row.flow_ms);
+    const ttftMs = count(row.ttft_ms);
+    const validFlow = flowMs >= 80 && output >= 4;
+    rows.push({
+      at,
+      provider: label(row.provider, '其他网关'),
+      model: label(row.model, '未知模型'),
+      input: count(row.in),
+      output,
+      cacheRead: count(row.cache_read),
+      reasoning: count(row.reasoning),
+      ttftMs: ttftMs > 0 ? ttftMs : null,
+      flowMs: validFlow ? flowMs : null,
+      tokPerSec: validFlow ? round1((output * 1000) / flowMs) : null,
+    });
+  }
+  if (!rows.length) return { ok: true, readAt: now, active: false, latest: null, rolling: null };
+
+  // Prefer the most recent timestamp in case of concurrent completions.
+  let latest = rows[rows.length - 1];
+  for (const r of rows) {
+    if (r.at >= latest.at) latest = r;
+  }
+
+  const cutoff = latest.at - LIVE_ACTIVE_MS;
+  let calls = 0;
+  let outSum = 0;
+  let flowOut = 0;
+  let flowMs = 0;
+  let ttftSum = 0;
+  let ttftCalls = 0;
+  for (const r of rows) {
+    if (r.at < cutoff || r.at > latest.at) continue;
+    calls++;
+    outSum += r.output;
+    if (r.flowMs && r.output > 0) {
+      flowOut += r.output;
+      flowMs += r.flowMs;
+    }
+    if (r.ttftMs) {
+      ttftSum += r.ttftMs;
+      ttftCalls++;
+    }
+  }
+
+  const active = now - latest.at <= LIVE_ACTIVE_MS;
+  return {
+    ok: true,
+    readAt: now,
+    active,
+    latest,
+    rolling: {
+      windowSec: 60,
+      calls,
+      output: outSum,
+      tokPerSec: flowMs > 0 && flowOut > 0 ? round1((flowOut * 1000) / flowMs) : latest.tokPerSec,
+      avgTtftMs: ttftCalls > 0 ? Math.round(ttftSum / ttftCalls) : latest.ttftMs,
+    },
+  };
+}
+
+async function readLiveTail(dir, now = Date.now(), maxBytes = LIVE_TAIL_BYTES) {
+  const file = path.join(dir, 'usage.jsonl');
+  const meta = await fs.promises.stat(file);
+  if (!meta.isFile()) throw new Error('Invalid source');
+  if (meta.size === 0) return { ok: true, readAt: now, active: false, latest: null, rolling: null };
+
+  const start = Math.max(0, meta.size - maxBytes);
+  const length = meta.size - start;
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(length);
+    const { bytesRead } = await fh.read(buf, 0, length, start);
+    let text = buf.subarray(0, bytesRead).toString('utf8');
+    // Drop leading partial JSON line if we started mid-file.
+    if (start > 0) {
+      const nl = text.indexOf('\n');
+      text = nl >= 0 ? text.slice(nl + 1) : '';
+    }
+    return parseLiveRows(text, now);
+  } finally {
+    await fh.close();
+  }
+}
+
+function createLiveWatcher(locate = locateDirectory, onUpdate = () => {}, pollMs = LIVE_POLL_MS) {
+  let timer = null;
+  let watcher = null;
+  let debounce = null;
+  let idleTimer = null;
+  let lastStamp = '';
+  let lastSnapshot = { ok: false, reason: 'missing', active: false, latest: null, rolling: null };
+  let watchedDir = '';
+  let checking = false;
+  let stopped = false;
+
+  function emit(snap) {
+    lastSnapshot = snap;
+    clearTimeout(idleTimer);
+    if (snap.ok && snap.active && snap.latest?.at) {
+      const remaining = Math.max(250, LIVE_ACTIVE_MS - (Date.now() - snap.latest.at) + 120);
+      idleTimer = setTimeout(() => {
+        if (stopped || !lastSnapshot?.ok || !lastSnapshot.latest) return;
+        if (Date.now() - lastSnapshot.latest.at > LIVE_ACTIVE_MS && lastSnapshot.active) {
+          emit({ ...lastSnapshot, readAt: Date.now(), active: false });
+        }
+      }, remaining);
+      if (typeof idleTimer.unref === 'function') idleTimer.unref();
+    }
+    try { onUpdate(snap); } catch { /* ignore listener errors */ }
+  }
+
+  function ensureFsWatch(dir) {
+    if (watchedDir === dir && watcher) return;
+    if (watcher) {
+      try { watcher.close(); } catch { /* ignore */ }
+      watcher = null;
+    }
+    watchedDir = dir;
+    try {
+      watcher = fs.watch(dir, { persistent: false }, (_event, filename) => {
+        if (filename && String(filename).toLowerCase() !== 'usage.jsonl') return;
+        clearTimeout(debounce);
+        debounce = setTimeout(() => { check(); }, 120);
+        if (typeof debounce.unref === 'function') debounce.unref();
+      });
+      watcher.on('error', () => {
+        try { watcher.close(); } catch { /* ignore */ }
+        watcher = null;
+      });
+    } catch {
+      watcher = null;
+    }
+  }
+
+  async function check(force = false) {
+    if (stopped || checking) return lastSnapshot;
+    checking = true;
+    try {
+      const dir = await locate();
+      ensureFsWatch(dir);
+      let stat;
+      try {
+        stat = await fs.promises.stat(path.join(dir, 'usage.jsonl'));
+        if (!stat.isFile()) throw new Error('Invalid source');
+      } catch (err) {
+        const missing = { ok: false, reason: err.code === 'ENOENT' ? 'missing' : 'read', active: false, latest: null, rolling: null };
+        if (lastStamp !== 'missing') {
+          lastStamp = 'missing';
+          emit(missing);
+        }
+        return lastSnapshot;
+      }
+      const stamp = `${dir}|${stat.ino}|${stat.size}|${stat.mtimeMs}`;
+      if (!force && stamp === lastStamp) {
+        if (lastSnapshot.ok && lastSnapshot.active && lastSnapshot.latest && Date.now() - lastSnapshot.latest.at > LIVE_ACTIVE_MS) {
+          emit({ ...lastSnapshot, readAt: Date.now(), active: false });
+        }
+        return lastSnapshot;
+      }
+      const snap = await readLiveTail(dir);
+      lastStamp = stamp;
+      emit(snap);
+      return snap;
+    } catch {
+      if (lastStamp !== 'error') {
+        lastStamp = 'error';
+        emit({ ok: false, reason: 'read', active: false, latest: null, rolling: null });
+      }
+      return lastSnapshot;
+    } finally {
+      checking = false;
+    }
+  }
+
+  function start() {
+    if (timer) return;
+    stopped = false;
+    check(true);
+    timer = setInterval(() => { check(); }, Math.max(300, pollMs));
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  function stop() {
+    stopped = true;
+    clearInterval(timer);
+    clearTimeout(debounce);
+    clearTimeout(idleTimer);
+    timer = debounce = idleTimer = null;
+    if (watcher) {
+      try { watcher.close(); } catch { /* ignore */ }
+      watcher = null;
+    }
+    watchedDir = '';
+  }
+
+  async function getSnapshot() {
+    return check(false);
+  }
+
+  return { start, stop, getSnapshot };
+}
+
+module.exports = { createReader, readUsage, readLiveTail, createLiveWatcher, LIVE_ACTIVE_MS };

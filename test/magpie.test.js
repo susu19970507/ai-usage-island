@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createReader, readUsage } = require('../src/magpie');
+const { createReader, readUsage, readLiveTail, createLiveWatcher } = require('../src/magpie');
 
 const now = new Date(2026, 11, 17, 12).getTime();
 const date = (offset, hour = 0) => new Date(2026, 11, 17 - offset, hour).toISOString();
@@ -139,5 +139,69 @@ describe('Local Magpie usage', () => {
     assert.equal(p.models[0].avgTtftMs, 1000);
     assert.equal(p.models[0].tokPerSec, 60);
     assert.equal(p.models[0].reasoning, 100);
+  });
+
+  it('reads only the tail for live active model and rolling tok/s without leaking metadata', async t => {
+    const t0 = now - 40_000;
+    const t1 = now - 10_000;
+    const tOld = now - 180_000;
+    const { dir } = setup(t, [
+      { ...request, t: new Date(tOld).toISOString(), model: 'old-model', out: 500, flow_ms: 1000 },
+      { ...request, t: new Date(t0).toISOString(), model: 'live-pro', out: 120, flow_ms: 2000, ttft_ms: 700, session: 'secret-id' },
+      { ...request, t: new Date(t1).toISOString(), model: 'live-pro', out: 240, flow_ms: 3000, ttft_ms: 900, providerAccount: 'user@private.test' },
+      { ...request, t: new Date(now - 2_000).toISOString(), model: 'failed-handoff', out: 0, flow_ms: 100, handed_on: true },
+    ]);
+    const live = await readLiveTail(dir, now);
+    assert.equal(live.ok, true);
+    assert.equal(live.active, true);
+    assert.equal(live.latest.model, 'live-pro');
+    assert.equal(live.latest.tokPerSec, 80);
+    assert.equal(live.latest.ttftMs, 900);
+    assert.equal(live.rolling.calls, 2);
+    assert.equal(live.rolling.output, 360);
+    assert.equal(live.rolling.tokPerSec, 72);
+    assert.equal(live.rolling.avgTtftMs, 800);
+    assert.doesNotMatch(JSON.stringify(live), /secret-id|private\.test/);
+
+    const stale = await readLiveTail(dir, now + 120_000);
+    assert.equal(stale.active, false);
+    assert.equal(stale.latest.model, 'live-pro');
+
+    // Ignore sub-80ms single-chunk bursts so throughput doesn't spike artificially.
+    const burst = setup(t, [
+      { ...request, t: new Date(t0).toISOString(), model: 'live-pro', out: 150, flow_ms: 2000 },
+      { ...request, t: new Date(t1).toISOString(), model: 'live-pro', out: 40, flow_ms: 10 },
+    ]);
+    const burstLive = await readLiveTail(burst.dir, now);
+    assert.equal(burstLive.latest.tokPerSec, null);
+    assert.equal(burstLive.rolling.tokPerSec, 75);
+  });
+
+  it('pushes updates promptly when usage.jsonl appends new rows and cleans up on stop', async t => {
+    const { dir, logFile } = setup(t, []);
+    const events = [];
+    const watcher = createLiveWatcher(() => dir, snap => events.push(snap), 300);
+    t.after(() => watcher.stop());
+    watcher.start();
+    await new Promise(r => setTimeout(r, 80));
+    const freshRow = {
+      t: new Date().toISOString(),
+      provider: 'anthropic',
+      model: 'claude-live',
+      in: 500,
+      out: 150,
+      flow_ms: 2000,
+      ttft_ms: 600,
+    };
+    fs.appendFileSync(logFile, JSON.stringify(freshRow) + '\n');
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && !events.some(e => e.latest?.model === 'claude-live')) {
+      await new Promise(r => setTimeout(r, 50));
+    }
+    const hit = events.find(e => e.latest?.model === 'claude-live');
+    assert.ok(hit, 'watcher should emit update for appended row');
+    assert.equal(hit.active, true);
+    assert.equal(hit.latest.tokPerSec, 75);
+    watcher.stop();
   });
 });

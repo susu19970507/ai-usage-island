@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('islandAPI', {
   getInitialState: () => ipcRenderer.invoke('island:get-state'),
   getMagpieUsage: () => ipcRenderer.invoke('island:magpie-usage'),
+  getMagpieLive: () => ipcRenderer.invoke('island:magpie-live'),
   refreshAll: () => ipcRenderer.invoke('island:refresh-all'),
   refreshProvider: (accountId) => ipcRenderer.invoke('island:refresh-provider', accountId),
   updateConfig: (patch) => ipcRenderer.invoke('island:update-config', patch),
@@ -38,6 +39,11 @@ contextBridge.exposeInMainWorld('islandAPI', {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('island:mode', handler);
     return () => ipcRenderer.removeListener('island:mode', handler);
+  },
+  onMagpieLive: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('magpie:live', handler);
+    return () => ipcRenderer.removeListener('magpie:live', handler);
   },
   onAlert: (cb) => {
     const handler = (_e, payload) => cb(payload);
