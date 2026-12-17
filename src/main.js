@@ -35,10 +35,15 @@ const { getSecret, setSecret } = require('./secrets');
 const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./providers/registry');
 const { resolveDraftCredentials, testConnection } = require('./account-test');
 const magpie = require('./magpie');
-const { createLocalReader } = require('./local-tokens');
+const { createLocalReader, detectLocalSources } = require('./local-tokens');
 const getMagpieUsage = magpie.createReader();
-const getCodexTokens = createLocalReader('codex');
-const getAntigravityTokens = createLocalReader('antigravity');
+const localTokenReaders = {
+  codex: createLocalReader('codex'),
+  antigravity: createLocalReader('antigravity'),
+  claude: createLocalReader('claude'),
+  gemini: createLocalReader('gemini'),
+  opencode: createLocalReader('opencode'),
+};
 const magpieLive = magpie.createLiveWatcher(undefined, (live) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('magpie:live', live);
@@ -761,9 +766,10 @@ function setupIpc() {
 
   ipcMain.handle('island:magpie-usage', () => getMagpieUsage());
   ipcMain.handle('island:magpie-live', () => magpieLive.getSnapshot());
+  ipcMain.handle('island:local-sources', () => detectLocalSources());
   ipcMain.handle('island:local-tokens', (_e, source) => {
-    if (source === 'codex') return getCodexTokens();
-    if (source === 'antigravity') return getAntigravityTokens();
+    const reader = localTokenReaders[source];
+    if (reader) return reader();
     return getMagpieUsage();
   });
   ipcMain.handle('island:refresh-all', () => scheduler.refreshAll({ manual: true }));
@@ -980,8 +986,7 @@ if (!gotLock) {
     if (dndTimer) clearInterval(dndTimer);
     if (scheduler) scheduler.stop();
     magpieLive.stop();
-    getCodexTokens.stop();
-    getAntigravityTokens.stop();
+    Object.values(localTokenReaders).forEach((reader) => reader.stop());
   });
 
   app.on('window-all-closed', (e) => {

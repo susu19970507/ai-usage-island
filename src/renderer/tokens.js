@@ -23,6 +23,7 @@ window.IslandTokens = (() => {
     zhipu: { name: '智谱 GLM', color: '#2563eb' },
     glm: { name: '智谱 GLM', color: '#2563eb' },
     openrouter: { name: 'OpenRouter', color: '#a855f7' },
+    opencode: { name: 'OpenCode', color: '#06b6d4' },
     siliconflow: { name: '硅基流动', color: '#7c3aed' },
     cursor: { name: 'Cursor', color: '#06b6d4' },
     copilot: { name: 'Copilot', color: '#6366f1' },
@@ -139,26 +140,38 @@ window.IslandTokens = (() => {
     { id: 'magpie', label: 'Magpie 网关', color: '#87e8ff', footer: 'Magpie · 本机网关', missing: '未找到 Magpie 记录，请检查本机用量目录。' },
     { id: 'codex', label: 'Codex 本机', color: '#10a37f', footer: 'Codex · 本机日志（不含云端）', missing: '未找到本机 Codex 会话日志（~/.codex/sessions）。' },
     { id: 'antigravity', label: 'Antigravity', color: '#4285f4', footer: 'Antigravity · 本机历史（非公开格式）', missing: '未找到本机 Antigravity 对话历史数据库。' },
+    { id: 'claude', label: 'Claude Code', color: '#d97757', optional: true, footer: 'Claude Code · 本机日志（~/.claude/projects）', missing: '未找到本机 Claude Code 会话日志。' },
+    { id: 'gemini', label: 'Gemini CLI', color: '#8b5cf6', optional: true, footer: 'Gemini CLI · 本机日志（~/.gemini/tmp）', missing: '未找到本机 Gemini CLI 会话日志。' },
+    { id: 'opencode', label: 'OpenCode', color: '#06b6d4', optional: true, footer: 'OpenCode · 本机日志（opencode.db）', missing: '未找到本机 OpenCode 会话数据库或日志。' },
   ];
 
   function buildProviderQuotaAccounts(sourceId, model, providers) {
-    if (sourceId !== 'codex' && sourceId !== 'antigravity') return [];
-    const targetPid = sourceId === 'codex' ? 'codex' : 'antigravity';
+    const targetMap = { codex: 'codex', antigravity: 'antigravity', claude: 'claude', gemini: 'gemini' };
+    const targetPid = targetMap[sourceId];
+    if (!targetPid) return [];
     const matching = (providers || []).filter((p) => p.enabled && p.providerId === targetPid && p.snapshot?.ok);
     if (!matching.length) return [];
 
     const lowerModel = String(model.model || '').toLowerCase();
     const isThirdParty = lowerModel.includes('claude') || lowerModel.includes('gpt');
+    const isSonnet = lowerModel.includes('sonnet');
+    const isOpus = lowerModel.includes('opus');
 
     return matching.map((p, idx) => {
       const snap = p.snapshot;
       const rawWins = Array.isArray(snap.windows) ? snap.windows : [];
       const wins = rawWins
         .filter((w) => {
-          if (sourceId !== 'antigravity') return true;
           const title = String(w.title || '').toLowerCase();
-          if (isThirdParty) return title.includes('claude') || title.includes('gpt');
-          return title.includes('gemini') || (!title.includes('claude') && !title.includes('gpt'));
+          if (sourceId === 'antigravity') {
+            if (isThirdParty) return title.includes('claude') || title.includes('gpt');
+            return title.includes('gemini') || (!title.includes('claude') && !title.includes('gpt'));
+          }
+          if (sourceId === 'claude') {
+            if (title.includes('sonnet') && !isSonnet) return false;
+            if (title.includes('opus') && !isOpus) return false;
+          }
+          return true;
         })
         .map((w) => {
           const resetMs = w.resetsAt ? Date.parse(w.resetsAt) : null;
@@ -204,7 +217,8 @@ window.IslandTokens = (() => {
     const overview = byId('btn-overview');
     const active = () => !panel.hidden;
 
-    let source = 'magpie';      // 'magpie' | 'codex' | 'antigravity'
+    let source = 'magpie';      // 'magpie' | 'codex' | 'antigravity' | 'claude' | 'gemini' | 'opencode'
+    let detectedSources = {};
     let days = 1;
     let chartMetric = 'tokens'; // 'tokens' | 'cache' | 'calls'
     let providerFilter = 'all'; // 'all' | '__quota__' | <provider slug>
@@ -226,7 +240,7 @@ window.IslandTokens = (() => {
     let interval;
 
     const pricing = window.IslandPricing || null;
-    const pricingOpts = () => ({ separateReasoning: source === 'antigravity' });
+    const pricingOpts = () => ({ separateReasoning: source === 'antigravity' || source === 'gemini' || source === 'opencode' });
     const fmtCost = (usd) => (pricing ? pricing.formatCost(usd, currency) : '');
 
     function costBreakdownTip(est, { rates = null, partial = false, pricedCount = 0, totalCount = 0 } = {}) {
@@ -235,7 +249,7 @@ window.IslandTokens = (() => {
       if (rates) lines.push(pricing.formatRateCard(rates));
       const parts = [];
       if (est.inputUsd > 0) parts.push('输入 ' + fmtCost(est.inputUsd));
-      if (est.outputUsd > 0) parts.push((source === 'antigravity' ? '输出含推理 ' : '输出 ') + fmtCost(est.outputUsd));
+      if (est.outputUsd > 0) parts.push((pricingOpts().separateReasoning ? '输出含推理 ' : '输出 ') + fmtCost(est.outputUsd));
       if (est.cacheReadUsd > 0) parts.push('缓存读 ' + fmtCost(est.cacheReadUsd));
       if (est.cacheWriteUsd > 0) parts.push('缓存写 ' + fmtCost(est.cacheWriteUsd));
       if (parts.length) lines.push(parts.join(' · '));
@@ -248,10 +262,28 @@ window.IslandTokens = (() => {
       return SOURCES.find((s) => s.id === id) || SOURCES[0];
     }
 
+    function visibleSources() {
+      return SOURCES.filter((s) => !s.optional || detectedSources[s.id] || source === s.id);
+    }
+
     function sourceTabsHtml() {
-      return `<div class="tk-sources" role="tablist" aria-label="Token 数据来源">${SOURCES.map((s) =>
+      const list = visibleSources();
+      const multiClass = list.length > 3 ? ' is-multi' : '';
+      return `<div class="tk-sources${multiClass}" role="tablist" aria-label="Token 数据来源">${list.map((s) =>
         `<button class="tk-src-btn" role="tab" data-source="${s.id}" aria-selected="${source === s.id}"><span class="tk-pdot" style="background:${s.color}"></span>${esc(s.label)}</button>`
       ).join('')}</div>`;
+    }
+
+    async function refreshDetectedSources() {
+      if (!window.islandAPI.getLocalSources) return;
+      try {
+        const next = await window.islandAPI.getLocalSources();
+        if (!next || typeof next !== 'object') return;
+        const prevKey = JSON.stringify(visibleSources().map((s) => s.id));
+        detectedSources = next;
+        const nextKey = JSON.stringify(visibleSources().map((s) => s.id));
+        if (active() && prevKey !== nextKey) render(false);
+      } catch { /* ignore */ }
     }
 
     function activeLiveRecord() {
@@ -568,7 +600,7 @@ window.IslandTokens = (() => {
       }
 
       const rateNote = modelEst?.rates
-        ? `<div class="tk-rate-note" title="${esc(costTip)}">${esc(pricing.formatRateCard(modelEst.rates))}${modelEst.cacheSavedUsd >= 0.01 ? ' · 缓存省 ' + esc(fmtCost(modelEst.cacheSavedUsd)) : ''}${source === 'antigravity' && m.reasoning > 0 ? ' · 含推理输出' : ''}</div>`
+        ? `<div class="tk-rate-note" title="${esc(costTip)}">${esc(pricing.formatRateCard(modelEst.rates))}${modelEst.cacheSavedUsd >= 0.01 ? ' · 缓存省 ' + esc(fmtCost(modelEst.cacheSavedUsd)) : ''}${pricingOpts().separateReasoning && m.reasoning > 0 ? ' · 含推理输出' : ''}</div>`
         : '';
 
       const dotStyle = pInfo.color ? ` style="background:${pInfo.color}"` : '';
@@ -824,6 +856,7 @@ window.IslandTokens = (() => {
       const seq = ++reqSeq;
       loading = true;
       refreshButton.classList.add('spinning');
+      refreshDetectedSources();
       try {
         const result = targetSource === 'magpie' || !window.islandAPI.getLocalTokens
           ? await window.islandAPI.getMagpieUsage()

@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('islandAPI', {
   getInitialState: () => ipcRenderer.invoke('island:get-state'),
   getMagpieUsage: () => ipcRenderer.invoke('island:magpie-usage'),
   getMagpieLive: () => ipcRenderer.invoke('island:magpie-live'),
+  getLocalSources: () => ipcRenderer.invoke('island:local-sources'),
   getLocalTokens: (source) => ipcRenderer.invoke('island:local-tokens', source),
   refreshAll: () => ipcRenderer.invoke('island:refresh-all'),
   refreshProvider: (accountId) => ipcRenderer.invoke('island:refresh-provider', accountId),

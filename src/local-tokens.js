@@ -1,6 +1,8 @@
 'use strict';
-// Read-only local token usage scanners for Codex (~/.codex/sessions) and
-// Antigravity (~/.gemini/antigravity*/conversations/*.db).
+// Read-only local token usage scanners for Codex (~/.codex/sessions),
+// Antigravity (~/.gemini/antigravity*/conversations/*.db), Claude Code
+// (~/.claude/projects), Gemini CLI (~/.gemini/tmp/*/chats), and OpenCode
+// (~/.local/share/opencode/opencode.db & storage/message).
 // Runs in a worker thread with per-file stat caching and never exposes
 // prompts, conversation text, account IDs, emails, keys, or host paths.
 
@@ -598,14 +600,553 @@ function scanAntigravity(roots = defaultAntigravityRoots(), now = Date.now(), fi
   return aggregateEvents(allEvents, now, { skipped, partial });
 }
 
+// ─── Shared Helpers for Additional CLI Scanners ──────────────────────────────
+function parseTimestampMs(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1000 : n;
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms) && ms > 0) return ms;
+  }
+  return null;
+}
+
+function collectFilesByExt(roots, exts, cutoffMs, maxDepth = 5, pathFilter = null) {
+  const files = [];
+  const seen = new Set();
+
+  function walk(dir, depth) {
+    if (depth > maxDepth) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        const lower = entry.name.toLowerCase();
+        if (!exts.some((ext) => lower.endsWith(ext))) continue;
+        if (pathFilter && !pathFilter(full, lower)) continue;
+        try {
+          const stat = fs.statSync(full);
+          if (stat.mtimeMs < cutoffMs || stat.size === 0 || stat.size > MAX_BLOB_BYTES) continue;
+          const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          files.push({ full, size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino });
+        } catch {
+          // Ignore unreadable files.
+        }
+      }
+    }
+  }
+
+  for (const root of roots) {
+    if (root) walk(root, 0);
+  }
+  return files;
+}
+
+function dedupeWeight(ev) {
+  return ev.input + ev.output + ev.cacheRead + ev.cacheWrite + ev.reasoning;
+}
+
+// ─── Claude Code Local Scanner (~/.claude/projects/**/*.jsonl) ───────────────
+function defaultClaudeRoots() {
+  const roots = [];
+  if (process.env.CLAUDE_CONFIG_DIR) {
+    for (const part of String(process.env.CLAUDE_CONFIG_DIR).split(path.delimiter)) {
+      const trimmed = part.trim();
+      if (trimmed) roots.push(path.join(trimmed, 'projects'));
+    }
+  }
+  if (!roots.length) {
+    const home = os.homedir();
+    roots.push(path.join(home, '.claude', 'projects'));
+    roots.push(path.join(home, '.config', 'claude', 'projects'));
+  }
+  return roots;
+}
+
+async function parseClaudeFile(filePath, cutoffMs) {
+  const byKey = new Map();
+  const anonymous = [];
+  let skipped = 0;
+
+  const stream = fs.createReadStream(filePath, { encoding: 'utf8' });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+
+  for await (const line of lines) {
+    if (!line || line[0] !== '{' || !line.includes('"usage"')) continue;
+    let obj;
+    try { obj = JSON.parse(line); } catch { skipped++; continue; }
+    const msg = obj.message && typeof obj.message === 'object' ? obj.message : null;
+    const usage = msg?.usage || obj.usage;
+    if (!usage || typeof usage !== 'object') continue;
+    if (obj.type && obj.type !== 'assistant' && msg?.role !== 'assistant') continue;
+
+    const rawModel = msg?.model || obj.model || '';
+    if (typeof rawModel === 'string' && rawModel.includes('<synthetic>')) continue;
+
+    const ts = parseTimestampMs(obj.timestamp || msg?.timestamp || obj.createdAt);
+    if (!ts || ts < cutoffMs) continue;
+
+    const input = count(usage.input_tokens);
+    const output = count(usage.output_tokens);
+    const cacheRead = count(usage.cache_read_input_tokens);
+    let cacheWrite = count(usage.cache_creation_input_tokens);
+    if (cacheWrite === 0 && usage.cache_creation && typeof usage.cache_creation === 'object') {
+      cacheWrite = count(usage.cache_creation.ephemeral_5m_input_tokens) + count(usage.cache_creation.ephemeral_1h_input_tokens);
+    }
+    if (input === 0 && output === 0 && cacheRead === 0 && cacheWrite === 0) continue;
+
+    const ev = {
+      ts,
+      provider: 'claude',
+      model: label(rawModel, 'Claude'),
+      input,
+      output,
+      cacheRead,
+      cacheWrite,
+      reasoning: 0,
+      calls: 1,
+    };
+
+    const msgId = typeof msg?.id === 'string' && msg.id ? msg.id : '';
+    const reqId = typeof obj.requestId === 'string' && obj.requestId ? obj.requestId : '';
+    const dedupKey = msgId && reqId ? `${msgId}:${reqId}` : (reqId || msgId || (typeof obj.uuid === 'string' ? obj.uuid : ''));
+    if (dedupKey) {
+      ev.dedupKey = dedupKey;
+      const prev = byKey.get(dedupKey);
+      if (!prev || dedupeWeight(ev) > dedupeWeight(prev) || (dedupeWeight(ev) === dedupeWeight(prev) && ev.ts > prev.ts)) {
+        byKey.set(dedupKey, ev);
+      }
+    } else {
+      anonymous.push(ev);
+    }
+  }
+
+  return { events: [...byKey.values(), ...anonymous], skipped };
+}
+
+async function scanClaude(roots = defaultClaudeRoots(), now = Date.now(), fileCache = null) {
+  const existingRoots = roots.filter((r) => r && fs.existsSync(r));
+  if (!existingRoots.length) {
+    return { ok: false, reason: 'missing', readAt: now, periods: [] };
+  }
+
+  const cutoff = now - MAX_SCAN_AGE_MS;
+  const files = collectJsonlFiles(existingRoots, cutoff, 5);
+  const activeKeys = new Set();
+  const deduped = new Map();
+  const anonymous = [];
+  let skipped = 0;
+  let partial = false;
+
+  for (const f of files) {
+    activeKeys.add(f.full);
+    const stamp = `${f.size}:${Math.trunc(f.mtimeMs)}`;
+    let res = fileCache?.get(f.full);
+    if (!res || res.stamp !== stamp) {
+      try {
+        const parsed = await parseClaudeFile(f.full, cutoff);
+        res = { stamp, events: parsed.events, skipped: parsed.skipped };
+        if (fileCache) fileCache.set(f.full, res);
+      } catch {
+        partial = true;
+        continue;
+      }
+    }
+    skipped += res.skipped;
+    for (const ev of res.events) {
+      if (ev.dedupKey) {
+        const prev = deduped.get(ev.dedupKey);
+        if (!prev || dedupeWeight(ev) > dedupeWeight(prev) || (dedupeWeight(ev) === dedupeWeight(prev) && ev.ts > prev.ts)) {
+          deduped.set(ev.dedupKey, ev);
+        }
+      } else {
+        anonymous.push(ev);
+      }
+    }
+  }
+
+  if (fileCache) {
+    for (const k of fileCache.keys()) {
+      if (!activeKeys.has(k)) fileCache.delete(k);
+    }
+  }
+
+  return aggregateEvents([...deduped.values(), ...anonymous], now, { skipped, partial });
+}
+
+// ─── Gemini CLI Local Scanner (~/.gemini/tmp/*/chats/*.json*) ────────────────
+function defaultGeminiCliRoots() {
+  const base = process.env.GEMINI_CLI_HOME || path.join(os.homedir(), '.gemini');
+  return [path.join(base, 'tmp')];
+}
+
+function extractGeminiCliEvent(item, fallbackTs, fallbackModel, cutoffMs) {
+  if (!item || typeof item !== 'object') return null;
+  const tokens = item.tokens && typeof item.tokens === 'object' ? item.tokens : null;
+  if (!tokens) return null;
+  if (item.type && item.type !== 'gemini' && item.type !== 'assistant' && item.type !== 'model') return null;
+
+  const ts = parseTimestampMs(item.timestamp || fallbackTs);
+  if (!ts || ts < cutoffMs) return null;
+
+  const rawInput = count(tokens.input);
+  const cacheRead = count(tokens.cached);
+  const input = Math.max(0, rawInput - cacheRead);
+  const output = count(tokens.output);
+  const reasoning = count(tokens.thoughts);
+  if (input === 0 && output === 0 && cacheRead === 0 && reasoning === 0) return null;
+
+  return {
+    ts,
+    provider: 'gemini',
+    model: label(item.model || fallbackModel, 'Gemini CLI'),
+    input,
+    output,
+    cacheRead,
+    cacheWrite: 0,
+    reasoning,
+    calls: 1,
+    dedupKey: typeof item.id === 'string' && item.id ? item.id : '',
+  };
+}
+
+function parseGeminiCliFile(filePath, cutoffMs) {
+  const text = fs.readFileSync(filePath, 'utf8').trim();
+  if (!text) return { events: [], skipped: 0 };
+
+  const byKey = new Map();
+  const anonymous = [];
+  let skipped = 0;
+
+  const pushEv = (ev) => {
+    if (!ev) return;
+    if (ev.dedupKey) {
+      const prev = byKey.get(ev.dedupKey);
+      if (!prev || dedupeWeight(ev) > dedupeWeight(prev)) byKey.set(ev.dedupKey, ev);
+    } else {
+      anonymous.push(ev);
+    }
+  };
+
+  if (filePath.toLowerCase().endsWith('.jsonl')) {
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed[0] !== '{') continue;
+      try {
+        const obj = JSON.parse(trimmed);
+        pushEv(extractGeminiCliEvent(obj, null, null, cutoffMs));
+      } catch {
+        skipped++;
+      }
+    }
+  } else {
+    let doc;
+    try { doc = JSON.parse(text); } catch { return { events: [], skipped: 1 }; }
+    const fallbackTs = doc?.lastUpdated || doc?.startTime || null;
+    const fallbackModel = doc?.model || null;
+    const list = Array.isArray(doc?.messages) ? doc.messages : (Array.isArray(doc) ? doc : [doc]);
+    for (const item of list) {
+      pushEv(extractGeminiCliEvent(item, fallbackTs, fallbackModel, cutoffMs));
+    }
+  }
+
+  return { events: [...byKey.values(), ...anonymous], skipped };
+}
+
+function scanGeminiCli(roots = defaultGeminiCliRoots(), now = Date.now(), fileCache = null) {
+  const existingRoots = roots.filter((r) => r && fs.existsSync(r));
+  if (!existingRoots.length) {
+    return { ok: false, reason: 'missing', readAt: now, periods: [] };
+  }
+
+  const cutoff = now - MAX_SCAN_AGE_MS;
+  const files = collectFilesByExt(
+    existingRoots,
+    ['.json', '.jsonl'],
+    cutoff,
+    4,
+    (full) => /(?:^|[\\/])chats[\\/]/i.test(full)
+  );
+  const activeKeys = new Set();
+  const allEvents = [];
+  let skipped = 0;
+  let partial = false;
+
+  for (const f of files) {
+    activeKeys.add(f.full);
+    const stamp = `${f.size}:${Math.trunc(f.mtimeMs)}`;
+    const cached = fileCache?.get(f.full);
+    if (cached && cached.stamp === stamp) {
+      for (const ev of cached.events) allEvents.push(ev);
+      skipped += cached.skipped;
+      continue;
+    }
+    try {
+      const res = parseGeminiCliFile(f.full, cutoff);
+      if (fileCache) fileCache.set(f.full, { stamp, events: res.events, skipped: res.skipped });
+      for (const ev of res.events) allEvents.push(ev);
+      skipped += res.skipped;
+    } catch {
+      partial = true;
+    }
+  }
+
+  if (fileCache) {
+    for (const k of fileCache.keys()) {
+      if (!activeKeys.has(k)) fileCache.delete(k);
+    }
+  }
+
+  return aggregateEvents(allEvents, now, { skipped, partial });
+}
+
+// ─── OpenCode Local Scanner (opencode.db + legacy storage/message/*.json) ───
+function defaultOpenCodeRoots() {
+  const home = os.homedir();
+  const candidates = [
+    process.env.OPENCODE_DATA_DIR || null,
+    process.env.XDG_DATA_HOME ? path.join(process.env.XDG_DATA_HOME, 'opencode') : null,
+    path.join(home, '.local', 'share', 'opencode'),
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'opencode') : null,
+    process.env.APPDATA ? path.join(process.env.APPDATA, 'opencode') : null,
+  ].filter(Boolean);
+  return [...new Set(candidates)];
+}
+
+function extractOpenCodeEvent(data, fallbackTs, fallbackId, cutoffMs) {
+  if (!data || typeof data !== 'object') return null;
+  if (data.role && data.role !== 'assistant') return null;
+  const tokens = data.tokens && typeof data.tokens === 'object' ? data.tokens : null;
+  if (!tokens) return null;
+
+  const ts = parseTimestampMs(data.time?.completed || data.time?.created || data.timestamp || fallbackTs);
+  if (!ts || ts < cutoffMs) return null;
+
+  const input = count(tokens.input);
+  const output = count(tokens.output);
+  const reasoning = count(tokens.reasoning);
+  const cacheRead = count(tokens.cache?.read);
+  const cacheWrite = count(tokens.cache?.write);
+  if (input === 0 && output === 0 && reasoning === 0 && cacheRead === 0 && cacheWrite === 0) return null;
+
+  return {
+    ts,
+    provider: label(data.providerID || data.provider, 'opencode'),
+    model: label(data.modelID || data.model, 'OpenCode'),
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    reasoning,
+    calls: 1,
+    dedupKey: typeof (data.id || fallbackId) === 'string' ? (data.id || fallbackId) : '',
+  };
+}
+
+function parseOpenCodeDb(DatabaseSync, dbPath, cutoffMs) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
+    const tableName = tables.includes('message') ? 'message' : (tables.includes('session_message') ? 'session_message' : null);
+    if (!tableName) return { events: [], skipped: 0 };
+
+    const cols = new Set(db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
+    if (!cols.has('data')) return { events: [], skipped: 0 };
+    const idCol = cols.has('id') ? 'id' : 'NULL AS id';
+    const timeCol = cols.has('time_created') ? 'time_created' : (cols.has('created_at') ? 'created_at' : 'NULL AS time_created');
+    const rows = db.prepare(`SELECT ${idCol}, ${timeCol}, data FROM ${tableName} LIMIT ?`).all(MAX_DB_ROWS * 5);
+
+    const events = [];
+    let skipped = 0;
+    for (const row of rows) {
+      if (typeof row.data !== 'string' || !row.data.includes('"tokens"')) continue;
+      let parsed;
+      try { parsed = JSON.parse(row.data); } catch { skipped++; continue; }
+      const ev = extractOpenCodeEvent(parsed, row.time_created, row.id, cutoffMs);
+      if (ev) events.push(ev);
+    }
+    return { events, skipped };
+  } finally {
+    db.close();
+  }
+}
+
+function scanOpenCode(roots = defaultOpenCodeRoots(), now = Date.now(), fileCache = null) {
+  const existingRoots = roots.filter((r) => r && fs.existsSync(r));
+  if (!existingRoots.length) {
+    return { ok: false, reason: 'missing', readAt: now, periods: [] };
+  }
+
+  let DatabaseSync = null;
+  try { ({ DatabaseSync } = require('node:sqlite')); } catch { DatabaseSync = null; }
+
+  const cutoff = now - MAX_SCAN_AGE_MS;
+  const activeKeys = new Set();
+  const deduped = new Map();
+  const anonymous = [];
+  let skipped = 0;
+  let partial = false;
+  let foundAnySource = false;
+
+  const addEv = (ev) => {
+    if (ev.dedupKey) {
+      const prev = deduped.get(ev.dedupKey);
+      if (!prev || dedupeWeight(ev) > dedupeWeight(prev)) deduped.set(ev.dedupKey, ev);
+    } else {
+      anonymous.push(ev);
+    }
+  };
+
+  for (const root of existingRoots) {
+    const dbPath = path.join(root, 'opencode.db');
+    if (DatabaseSync && fs.existsSync(dbPath)) {
+      foundAnySource = true;
+      try {
+        const stat = fs.statSync(dbPath);
+        const walPath = dbPath + '-wal';
+        const walStat = fs.existsSync(walPath) ? fs.statSync(walPath) : null;
+        const stamp = `${stat.size}:${Math.trunc(stat.mtimeMs)}:${walStat?.size || 0}:${Math.trunc(walStat?.mtimeMs || 0)}`;
+        activeKeys.add(dbPath);
+        const cached = fileCache?.get(dbPath);
+        if (cached && cached.stamp === stamp) {
+          for (const ev of cached.events) addEv(ev);
+          skipped += cached.skipped;
+        } else {
+          const res = parseOpenCodeDb(DatabaseSync, dbPath, cutoff);
+          if (fileCache) fileCache.set(dbPath, { stamp, events: res.events, skipped: res.skipped });
+          for (const ev of res.events) addEv(ev);
+          skipped += res.skipped;
+        }
+      } catch {
+        partial = true;
+      }
+    }
+
+    const msgDir = path.join(root, 'storage', 'message');
+    if (fs.existsSync(msgDir)) {
+      const jsonFiles = collectFilesByExt([msgDir], ['.json'], cutoff, 4);
+      if (jsonFiles.length) foundAnySource = true;
+      for (const f of jsonFiles) {
+        activeKeys.add(f.full);
+        const stamp = `${f.size}:${Math.trunc(f.mtimeMs)}`;
+        const cached = fileCache?.get(f.full);
+        if (cached && cached.stamp === stamp) {
+          for (const ev of cached.events) addEv(ev);
+          skipped += cached.skipped;
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(fs.readFileSync(f.full, 'utf8'));
+          const ev = extractOpenCodeEvent(parsed, f.mtimeMs, path.basename(f.full, '.json'), cutoff);
+          const list = ev ? [ev] : [];
+          if (fileCache) fileCache.set(f.full, { stamp, events: list, skipped: 0 });
+          for (const item of list) addEv(item);
+        } catch {
+          skipped++;
+        }
+      }
+    }
+  }
+
+  if (fileCache) {
+    for (const k of fileCache.keys()) {
+      if (!activeKeys.has(k)) fileCache.delete(k);
+    }
+  }
+
+  if (!foundAnySource) {
+    return { ok: false, reason: 'missing', readAt: now, periods: [] };
+  }
+
+  return aggregateEvents([...deduped.values(), ...anonymous], now, { skipped, partial });
+}
+
+// ─── Fast Source Presence Detection (No Full Parsing) ────────────────────────
+function defaultRootsFor(source) {
+  if (source === 'codex') return defaultCodexRoots();
+  if (source === 'antigravity') return defaultAntigravityRoots();
+  if (source === 'claude') return defaultClaudeRoots();
+  if (source === 'gemini') return defaultGeminiCliRoots();
+  if (source === 'opencode') return defaultOpenCodeRoots();
+  return [];
+}
+
+function hasAnySourceData(source, roots = defaultRootsFor(source)) {
+  const existing = roots.filter((r) => r && fs.existsSync(r));
+  if (!existing.length) return false;
+  if (source === 'opencode') {
+    for (const r of existing) {
+      if (fs.existsSync(path.join(r, 'opencode.db'))) return true;
+      const msgDir = path.join(r, 'storage', 'message');
+      if (fs.existsSync(msgDir) && collectFilesByExt([msgDir], ['.json'], 0, 4).length > 0) return true;
+    }
+    return false;
+  }
+  if (source === 'claude' || source === 'codex') {
+    return collectJsonlFiles(existing, 0, 5).length > 0;
+  }
+  if (source === 'gemini') {
+    return collectFilesByExt(existing, ['.json', '.jsonl'], 0, 4, (full) => /(?:^|[\\/])chats[\\/]/i.test(full)).length > 0;
+  }
+  if (source === 'antigravity') {
+    for (const r of existing) {
+      try {
+        if (fs.readdirSync(r).some((n) => n.toLowerCase().endsWith('.db') && n.toLowerCase() !== 'conversation_summaries.db')) return true;
+      } catch { /* ignore */ }
+    }
+    return false;
+  }
+  return false;
+}
+
+function detectLocalSources(customRoots = {}) {
+  return {
+    codex: hasAnySourceData('codex', customRoots.codex),
+    antigravity: hasAnySourceData('antigravity', customRoots.antigravity),
+    claude: hasAnySourceData('claude', customRoots.claude),
+    gemini: hasAnySourceData('gemini', customRoots.gemini),
+    opencode: hasAnySourceData('opencode', customRoots.opencode),
+  };
+}
+
 // ─── Worker Dispatch & Stat-Stamp Caching ────────────────────────────────────
 function computeStamp(source, roots) {
   const cutoff = Date.now() - MAX_SCAN_AGE_MS;
   const parts = [source, localDay(new Date())];
-  if (source === 'codex') {
-    const files = collectJsonlFiles(roots, cutoff);
+  if (source === 'codex' || source === 'claude') {
+    const files = collectJsonlFiles(roots, cutoff, 5);
     for (const f of files.sort((a, b) => a.full.localeCompare(b.full))) {
       parts.push(`${f.ino}:${f.size}:${Math.trunc(f.mtimeMs)}`);
+    }
+  } else if (source === 'gemini') {
+    const files = collectFilesByExt(roots, ['.json', '.jsonl'], cutoff, 4, (full) => /(?:^|[\\/])chats[\\/]/i.test(full));
+    for (const f of files.sort((a, b) => a.full.localeCompare(b.full))) {
+      parts.push(`${f.ino}:${f.size}:${Math.trunc(f.mtimeMs)}`);
+    }
+  } else if (source === 'opencode') {
+    for (const root of roots) {
+      const dbPath = path.join(root, 'opencode.db');
+      try {
+        if (fs.existsSync(dbPath)) {
+          const st = fs.statSync(dbPath);
+          const wal = fs.existsSync(dbPath + '-wal') ? fs.statSync(dbPath + '-wal') : null;
+          parts.push(`db:${st.size}:${Math.trunc(st.mtimeMs)}:${wal?.size || 0}:${Math.trunc(wal?.mtimeMs || 0)}`);
+        }
+      } catch { /* ignore */ }
+      const msgDir = path.join(root, 'storage', 'message');
+      if (fs.existsSync(msgDir)) {
+        for (const f of collectFilesByExt([msgDir], ['.json'], cutoff, 4).sort((a, b) => a.full.localeCompare(b.full))) {
+          parts.push(`${f.ino}:${f.size}:${Math.trunc(f.mtimeMs)}`);
+        }
+      }
     }
   } else {
     for (const root of roots) {
@@ -626,14 +1167,21 @@ function computeStamp(source, roots) {
   return parts.join('|');
 }
 
+async function runScan(source, roots, now, fileCache) {
+  if (source === 'codex') return scanCodex(roots, now, fileCache);
+  if (source === 'antigravity') return scanAntigravity(roots, now, fileCache);
+  if (source === 'claude') return scanClaude(roots, now, fileCache);
+  if (source === 'gemini') return scanGeminiCli(roots, now, fileCache);
+  if (source === 'opencode') return scanOpenCode(roots, now, fileCache);
+  return { ok: false, reason: 'missing', readAt: now, periods: [] };
+}
+
 if (!isMainThread && workerData?.localSource) {
   const { localSource } = workerData;
   const fileCache = new Map();
   parentPort.on('message', async ({ id, roots }) => {
     try {
-      const result = localSource === 'codex'
-        ? await scanCodex(roots, Date.now(), fileCache)
-        : scanAntigravity(roots, Date.now(), fileCache);
+      const result = await runScan(localSource, roots, Date.now(), fileCache);
       parentPort.postMessage({ id, result });
     } catch {
       parentPort.postMessage({ id, result: { ok: false, reason: 'read', periods: [] } });
@@ -642,7 +1190,7 @@ if (!isMainThread && workerData?.localSource) {
 }
 
 function createLocalReader(source, getRoots) {
-  const resolveRoots = getRoots || (source === 'codex' ? defaultCodexRoots : defaultAntigravityRoots);
+  const resolveRoots = getRoots || (() => defaultRootsFor(source));
   let previous = null;
   let pending = null;
   let worker = null;
@@ -710,9 +1258,16 @@ function createLocalReader(source, getRoots) {
 module.exports = {
   scanCodex,
   scanAntigravity,
+  scanClaude,
+  scanGeminiCli,
+  scanOpenCode,
+  detectLocalSources,
   createLocalReader,
   parseAntigravityTurn,
   parseAntigravityStepMeta,
   defaultCodexRoots,
   defaultAntigravityRoots,
+  defaultClaudeRoots,
+  defaultGeminiCliRoots,
+  defaultOpenCodeRoots,
 };
