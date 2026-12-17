@@ -43,7 +43,7 @@ npm start
   <img src="./docs/screenshots/tokens.png" width="434" alt="模拟的 Token 用量页，支持多来源切换、实时活跃模型与速率、按小时趋势、缓存命中率与实时倒计时额度">
 </p>
 
-- **多来源隔离统计**　Magpie 网关、Codex 本机日志与 Antigravity 本机对话历史各自独立扫描（均在独立 Worker 线程按文件增量缓存，只读不写），避免客户端与网关重复计数；同时内置 **Claude Code**（`~/.claude/projects`）、**Gemini CLI**（`~/.gemini/tmp/*/chats`）和 **OpenCode**（`opencode.db` / `storage/message`）本机扫描器，检测到本机存在日志时自动出现对应标签，并联动概览页的实时 5 小时 / 每周额度窗口。
+- **多来源汇总总账与隔离统计**　Token 页默认展示 **全部汇总** 总账，跨渠道合并 Magpie 网关、Codex 本机、Antigravity 与已检测到的 CLI（Claude Code / Gemini CLI / OpenCode）总 Token、总官方 API 预估费用和缓存总节省；每个来源的推理计费口径各自精确计算，并支持点击渠道卡片勾选或排除任意来源以防代理重复计数，也可随时切到单个来源独立查看。
 - **Gemini 百分比消耗趋势**　针对不提供网页端 Token 明细的 **Gemini Pro**，启用后会在 Token 页自动显示 **Gemini 趋势** 标签，纯被动记录概览页本来已拉取的 5 小时 / 每周百分比（存于本机 `~/.ai-usage-island/quota-history.json`，零额外网络请求），支持跨重置累计消耗、按小时/按天趋势图与近期变动记录。
 - **用量与性能**　按本地自然日统计，包含今天。总量为输入加输出，缓存读写和推理 Token 单列展示，同时计算缓存命中率、均耗、平均首字延迟（TTFT）和输出速率（t/s）。模型旁的百分比表示该模型在所选时段的 Token 占比。
 - **官方 API 价格预估**　内置各主流模型（OpenAI / Codex、Google Gemini 4、Anthropic Claude 5.5、DeepSeek、GLM、Kimi、MiniMax、Qwen 等）的官方标准 API 单价表，自动按输入、输出（Antigravity 自动合并单独计数的推理 Token）、缓存读取/写入分别估算当前时段和单模型的等效 API 费用及缓存节省金额；支持点击一键切换 **USD / CNY** 与按「费用」排序。结果仅作 API 标准价参考，不代表订阅实际扣费；未公开定价的模型不会伪造价格。

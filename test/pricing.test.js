@@ -70,4 +70,48 @@ describe('Official API pricing estimator', () => {
     assert.equal(pricing.formatCost(2.1, 'CNY'), '¥15.12');
     assert.equal(pricing.formatCost(0.001, 'USD'), '<$0.01');
   });
+
+  it('merges multiple Token sources preserving per-source reasoning billing and source exclusions', () => {
+    const mkSeries = (in0, out0, calls0) => Array.from({ length: 24 }, (_, i) => (
+      i === 10 ? { input: in0, output: out0, cacheRead: 0, calls: calls0 } : { input: 0, output: 0, cacheRead: 0, calls: 0 }
+    ));
+    const entries = [
+      {
+        id: 'codex',
+        label: 'Codex 本机',
+        color: '#10a37f',
+        period: {
+          days: 1, input: 1_000_000, output: 200_000, reasoning: 100_000, cacheRead: 0, cacheWrite: 0, calls: 5,
+          series: mkSeries(1_000_000, 200_000, 5),
+          // Codex output ALREADY includes reasoning: 1M * $2 + 0.2M * $10 = $4.00
+          models: [{ provider: 'codex', model: 'gpt-6.2-sol', input: 1_000_000, output: 200_000, reasoning: 100_000, cacheRead: 0, cacheWrite: 0, calls: 5, accounts: [] }],
+        },
+      },
+      {
+        id: 'antigravity',
+        label: 'Antigravity',
+        color: '#4285f4',
+        period: {
+          days: 1, input: 1_000_000, output: 100_000, reasoning: 100_000, cacheRead: 0, cacheWrite: 0, calls: 4,
+          series: mkSeries(1_000_000, 100_000, 4),
+          // Antigravity reasoning is separate: 1M * $3 + (0.1M + 0.1M) * $15 = $6.00
+          models: [{ provider: 'antigravity', model: 'Gemini 4 Neon (High)', input: 1_000_000, output: 100_000, reasoning: 100_000, cacheRead: 0, cacheWrite: 0, calls: 4, accounts: [] }],
+        },
+      },
+    ];
+
+    const all = pricing.mergeSourcePeriods(entries, 1);
+    assert.equal(all.period.calls, 9);
+    assert.equal(all.period.input, 2_000_000);
+    assert.equal(all.period.output, 300_000);
+    assert.equal(all.period.series[10].calls, 9);
+    assert.equal(Number(all.cost.totalUsd.toFixed(4)), 10.0);
+    assert.equal(all.sources.length, 2);
+
+    // Excluding codex leaves only Antigravity ($6.00)
+    const onlyAgy = pricing.mergeSourcePeriods(entries, 1, { excluded: new Set(['codex']) });
+    assert.equal(onlyAgy.period.calls, 4);
+    assert.equal(Number(onlyAgy.cost.totalUsd.toFixed(4)), 6.0);
+    assert.equal(onlyAgy.sources.find((s) => s.id === 'codex').included, false);
+  });
 });

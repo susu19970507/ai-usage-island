@@ -166,6 +166,16 @@
     };
   }
 
+  function isSeparateReasoningSource(sourceId) {
+    return sourceId === 'antigravity' || sourceId === 'gemini' || sourceId === 'opencode';
+  }
+
+  function modelKey(m) {
+    return m && m._source
+      ? JSON.stringify([m._source, m.provider, m.model])
+      : JSON.stringify([m?.provider, m?.model]);
+  }
+
   function estimatePeriodCost(period, opts = {}) {
     const models = Array.isArray(period?.models) ? period.models : [];
     let totalUsd = 0;
@@ -178,8 +188,11 @@
     const byModel = new Map();
 
     for (const m of models) {
-      const key = JSON.stringify([m.provider, m.model]);
-      const est = estimateModelCost(m, opts);
+      const key = modelKey(m);
+      const modelOpts = typeof m._separateReasoning === 'boolean'
+        ? { ...opts, separateReasoning: m._separateReasoning }
+        : opts;
+      const est = estimateModelCost(m, modelOpts);
       byModel.set(key, est);
       if (!est) continue;
       pricedCount++;
@@ -205,6 +218,101 @@
     };
   }
 
+  function mergeSourcePeriods(entries, days, { excluded = null, now = Date.now() } = {}) {
+    const excludedSet = excluded instanceof Set ? excluded : new Set(Array.isArray(excluded) ? excluded : []);
+    const bucketCount = days === 1 ? 24 : days;
+    const series = Array.from({ length: bucketCount }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 }));
+    const merged = {
+      days,
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      reasoning: 0,
+      calls: 0,
+      avgTtftMs: null,
+      tokPerSec: null,
+      series,
+      models: [],
+    };
+    const sources = [];
+    let ttftWeighted = 0;
+    let ttftCalls = 0;
+    let flowOut = 0;
+    let flowSec = 0;
+
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const p = entry?.period;
+      if (!p) continue;
+      const sepReason = isSeparateReasoningSource(entry.id);
+      const srcCost = estimatePeriodCost(p, { separateReasoning: sepReason, now });
+      const included = !excludedSet.has(entry.id);
+      const vol = (p.input || 0) + (p.output || 0);
+      sources.push({
+        id: entry.id,
+        label: entry.label || entry.id,
+        color: entry.color || '',
+        included,
+        input: p.input || 0,
+        output: p.output || 0,
+        volume: vol,
+        cacheRead: p.cacheRead || 0,
+        calls: p.calls || 0,
+        totalUsd: srcCost.totalUsd,
+        cacheSavedUsd: srcCost.cacheSavedUsd,
+        partial: srcCost.partial,
+        pricedCount: srcCost.pricedCount,
+        totalCount: srcCost.totalCount,
+      });
+
+      if (!included) continue;
+      merged.input += p.input || 0;
+      merged.output += p.output || 0;
+      merged.cacheRead += p.cacheRead || 0;
+      merged.cacheWrite += p.cacheWrite || 0;
+      merged.reasoning += p.reasoning || 0;
+      merged.calls += p.calls || 0;
+
+      if (p.avgTtftMs && p.calls > 0) {
+        ttftWeighted += p.avgTtftMs * p.calls;
+        ttftCalls += p.calls;
+      }
+      if (p.tokPerSec && p.output > 0) {
+        flowOut += p.output;
+        flowSec += p.output / p.tokPerSec;
+      }
+
+      if (Array.isArray(p.series)) {
+        const len = Math.min(bucketCount, p.series.length);
+        for (let i = 0; i < len; i++) {
+          const b = p.series[i];
+          if (!b) continue;
+          series[i].input += b.input || 0;
+          series[i].output += b.output || 0;
+          series[i].cacheRead += b.cacheRead || 0;
+          series[i].calls += b.calls || 0;
+        }
+      }
+
+      for (const m of Array.isArray(p.models) ? p.models : []) {
+        merged.models.push({
+          ...m,
+          _source: entry.id,
+          _sourceLabel: entry.label || entry.id,
+          _sourceColor: entry.color || '',
+          _separateReasoning: sepReason,
+        });
+      }
+    }
+
+    if (ttftCalls > 0) merged.avgTtftMs = Math.round(ttftWeighted / ttftCalls);
+    if (flowSec > 0) merged.tokPerSec = Math.round((flowOut / flowSec) * 10) / 10;
+    merged.models.sort((a, b) => (b.input + b.output) - (a.input + a.output) || b.calls - a.calls);
+
+    const cost = estimatePeriodCost(merged, { now });
+    return { period: merged, cost, sources };
+  }
+
   function formatCost(usd, currency = 'USD') {
     if (typeof usd !== 'number' || !Number.isFinite(usd)) return '';
     const isCny = currency === 'CNY';
@@ -224,10 +332,13 @@
 
   return {
     CNY_PER_USD,
+    isSeparateReasoningSource,
+    modelKey,
     normalizeModelId,
     resolveModelPrice,
     estimateModelCost,
     estimatePeriodCost,
+    mergeSourcePeriods,
     formatCost,
     formatRateCard,
   };

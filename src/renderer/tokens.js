@@ -141,6 +141,7 @@ window.IslandTokens = (() => {
   }
 
   const SOURCES = [
+    { id: 'all', label: '全部汇总', color: '#ffc56c', isAll: true, footer: '全部来源 · 跨渠道总账（点击来源卡可勾选/排除）', missing: '尚未读取到任何本机 Token 来源，请检查网关或客户端日志。' },
     { id: 'magpie', label: 'Magpie 网关', color: '#87e8ff', footer: 'Magpie · 本机网关', missing: '未找到 Magpie 记录，请检查本机用量目录。' },
     { id: 'codex', label: 'Codex 本机', color: '#10a37f', footer: 'Codex · 本机日志（不含云端）', missing: '未找到本机 Codex 会话日志（~/.codex/sessions）。' },
     { id: 'antigravity', label: 'Antigravity', color: '#4285f4', footer: 'Antigravity · 本机历史（非公开格式）', missing: '未找到本机 Antigravity 对话历史数据库。' },
@@ -222,8 +223,9 @@ window.IslandTokens = (() => {
     const overview = byId('btn-overview');
     const active = () => !panel.hidden;
 
-    let source = 'magpie';      // 'magpie' | 'codex' | 'antigravity' | 'gemini-trend' | 'claude' | 'gemini' | 'opencode'
+    let source = 'all';         // 'all' | 'magpie' | 'codex' | 'antigravity' | 'gemini-trend' | 'claude' | 'gemini' | 'opencode'
     let detectedSources = {};
+    const allExcluded = new Set();
     let days = 1;
     let chartMetric = 'tokens'; // 'tokens' | 'cache' | 'calls'
     let trendWindowId = '';     // selected window id inside trend view
@@ -246,16 +248,21 @@ window.IslandTokens = (() => {
     let interval;
 
     const pricing = window.IslandPricing || null;
-    const pricingOpts = () => ({ separateReasoning: source === 'antigravity' || source === 'gemini' || source === 'opencode' });
+    const modelKey = (m) => (pricing?.modelKey ? pricing.modelKey(m) : JSON.stringify([m?._source || '', m?.provider, m?.model]));
+    const pricingOpts = (srcId = source) => ({
+      separateReasoning: pricing?.isSeparateReasoningSource
+        ? pricing.isSeparateReasoningSource(srcId)
+        : (srcId === 'antigravity' || srcId === 'gemini' || srcId === 'opencode'),
+    });
     const fmtCost = (usd) => (pricing ? pricing.formatCost(usd, currency) : '');
 
-    function costBreakdownTip(est, { rates = null, partial = false, pricedCount = 0, totalCount = 0 } = {}) {
+    function costBreakdownTip(est, { rates = null, partial = false, pricedCount = 0, totalCount = 0, separateReasoning = pricingOpts().separateReasoning } = {}) {
       if (!est || !pricing) return '';
       const lines = ['按官方 API 标准单价预估（仅供参考，非订阅实际扣费）'];
       if (rates) lines.push(pricing.formatRateCard(rates));
       const parts = [];
       if (est.inputUsd > 0) parts.push('输入 ' + fmtCost(est.inputUsd));
-      if (est.outputUsd > 0) parts.push((pricingOpts().separateReasoning ? '输出含推理 ' : '输出 ') + fmtCost(est.outputUsd));
+      if (est.outputUsd > 0) parts.push((separateReasoning ? '输出含推理 ' : '输出 ') + fmtCost(est.outputUsd));
       if (est.cacheReadUsd > 0) parts.push('缓存读 ' + fmtCost(est.cacheReadUsd));
       if (est.cacheWriteUsd > 0) parts.push('缓存写 ' + fmtCost(est.cacheWriteUsd));
       if (parts.length) lines.push(parts.join(' · '));
@@ -300,9 +307,31 @@ window.IslandTokens = (() => {
       } catch { /* ignore */ }
     }
 
+    function tokenSourcesList() {
+      return visibleSources().filter((s) => !s.isAll && !s.isTrend);
+    }
+
     function activeLiveRecord() {
       if (source === 'magpie') return live?.ok && live.latest ? live : null;
-      if (data?.ok && data.latest) return { ok: true, latest: data.latest, rolling: null };
+      if (source === 'all') {
+        const now = Date.now();
+        if (live?.ok && live.latest && !allExcluded.has('magpie') && now - live.latest.at <= 60_000) {
+          return { ...live, _source: 'magpie' };
+        }
+        let best = null;
+        if (live?.ok && live.latest && !allExcluded.has('magpie')) {
+          best = { ...live, _source: 'magpie' };
+        }
+        for (const s of tokenSourcesList()) {
+          if (allExcluded.has(s.id) || s.id === 'magpie') continue;
+          const cached = cacheBySource[s.id];
+          if (cached?.ok && cached.latest && (!best || cached.latest.at > best.latest.at)) {
+            best = { ok: true, latest: cached.latest, rolling: null, _source: s.id };
+          }
+        }
+        return best;
+      }
+      if (data?.ok && data.latest) return { ok: true, latest: data.latest, rolling: null, _source: source };
       return null;
     }
 
@@ -311,11 +340,12 @@ window.IslandTokens = (() => {
       if (!rec || !rec.latest) return '';
       const latest = rec.latest;
       const rolling = rec.rolling;
+      const liveSrc = rec._source || source;
       const isLive = now - latest.at <= 60_000;
       const pInfo = providerInfo(latest.provider);
       const spd = latest.tokPerSec ?? rolling?.tokPerSec ?? null;
       const rollSpd = rolling?.calls > 1 && rolling?.tokPerSec ? rolling.tokPerSec : null;
-      const latestEst = pricing ? pricing.estimateModelCost(latest, pricingOpts()) : null;
+      const latestEst = pricing ? pricing.estimateModelCost(latest, pricingOpts(liveSrc)) : null;
       const subParts = [];
       if (latest.output > 0) subParts.push('本轮输出 +' + fmt(latest.output));
       if (latestEst && latestEst.totalUsd > 0) subParts.push('约 ' + fmtCost(latestEst.totalUsd));
@@ -392,12 +422,13 @@ window.IslandTokens = (() => {
       live = nextLive;
       const nextAt = nextLive?.ok && nextLive.latest ? nextLive.latest.at : 0;
       if (nextAt > lastLiveAt) lastLiveAt = nextAt;
-      if (active() && source === 'magpie') {
+      if (active() && (source === 'magpie' || (source === 'all' && !allExcluded.has('magpie')))) {
         patchLiveStrip(Date.now());
         if (visible && nextAt > prevAt && prevAt > 0) {
           clearTimeout(liveRefreshTimer);
+          const snapSrc = source;
           liveRefreshTimer = setTimeout(() => {
-            if (visible && active() && source === 'magpie') refresh('magpie');
+            if (visible && active() && source === snapSrc) refresh(snapSrc);
           }, 2200);
         }
       }
@@ -411,7 +442,7 @@ window.IslandTokens = (() => {
 
     function bucketLabel(i) {
       if (days === 1) return String(i).padStart(2, '0') + ':00';
-      const d = new Date(data.readAt);
+      const d = new Date(data?.readAt || Date.now());
       d.setDate(d.getDate() - days + 1 + i);
       return (d.getMonth() + 1) + '/' + d.getDate();
     }
@@ -449,7 +480,7 @@ window.IslandTokens = (() => {
       const peak = Math.max(1, ...period.series.map(bucketValue));
       const axis = [];
       const marks = days === 1 ? [0, 6, 12, 18, 23] : days === 7 ? [0, 2, 4, 6] : [0, 7, 14, 21, 29];
-      const nowIdx = days === 1 ? new Date(data.readAt).getHours() : period.series.length - 1;
+      const nowIdx = days === 1 ? new Date(data?.readAt || Date.now()).getHours() : period.series.length - 1;
       const bars = period.series.map((v, i) => {
         const lbl = bucketLabel(i);
         const isNow = i === nowIdx;
@@ -588,8 +619,9 @@ window.IslandTokens = (() => {
       const pInfo = providerInfo(m.provider);
       const hit = cacheHitRate(m);
       const avgCall = m.calls > 0 ? vol / m.calls : 0;
-      const key = esc(JSON.stringify([m.provider, m.model]));
-      const costTip = modelEst ? costBreakdownTip(modelEst, { rates: modelEst.rates }) : '';
+      const key = esc(modelKey(m));
+      const sepReason = typeof m._separateReasoning === 'boolean' ? m._separateReasoning : pricingOpts().separateReasoning;
+      const costTip = modelEst ? costBreakdownTip(modelEst, { rates: modelEst.rates, separateReasoning: sepReason }) : '';
 
       const stats = [
         `<div class="tk-stat"><span>输入</span><b title="${exact.format(m.input)}">${fmt(m.input)}</b></div>`,
@@ -616,9 +648,13 @@ window.IslandTokens = (() => {
       }
 
       const rateNote = modelEst?.rates
-        ? `<div class="tk-rate-note" title="${esc(costTip)}">${esc(pricing.formatRateCard(modelEst.rates))}${modelEst.cacheSavedUsd >= 0.01 ? ' · 缓存省 ' + esc(fmtCost(modelEst.cacheSavedUsd)) : ''}${pricingOpts().separateReasoning && m.reasoning > 0 ? ' · 含推理输出' : ''}</div>`
+        ? `<div class="tk-rate-note" title="${esc(costTip)}">${esc(pricing.formatRateCard(modelEst.rates))}${modelEst.cacheSavedUsd >= 0.01 ? ' · 缓存省 ' + esc(fmtCost(modelEst.cacheSavedUsd)) : ''}${sepReason && m.reasoning > 0 ? ' · 含推理输出' : ''}</div>`
         : '';
 
+      const srcShort = m._sourceLabel ? m._sourceLabel.replace(/\s*(?:网关|本机)$/, '') : '';
+      const metaOrigin = srcShort && !pInfo.name.toLowerCase().includes(srcShort.toLowerCase()) && !srcShort.toLowerCase().includes(pInfo.name.toLowerCase())
+        ? `${srcShort} · ${pInfo.name}`
+        : (m._sourceLabel || pInfo.name);
       const dotStyle = pInfo.color ? ` style="background:${pInfo.color}"` : '';
       return `<details class="tk-model" data-model="${key}" ${open ? 'open' : ''}>
         <summary>
@@ -634,8 +670,8 @@ window.IslandTokens = (() => {
               <i class="is-out" style="width:${outRatio.toFixed(1)}%"></i>
             </span>
           </div>
-          <div class="tk-meta" title="${esc(pInfo.name)} · ${esc(qInfo.text)}">
-            <span class="tk-meta-left">${esc(pInfo.name)} · ${exact.format(m.calls)} 次${hit != null ? ' · 命中 ' + Math.round(hit) + '%' : ''}</span>
+          <div class="tk-meta" title="${esc(metaOrigin)} · ${esc(qInfo.text)}">
+            <span class="tk-meta-left">${esc(metaOrigin)} · ${exact.format(m.calls)} 次${hit != null ? ' · 命中 ' + Math.round(hit) + '%' : ''}</span>
             <span class="tk-meta-right">
               ${modelEst ? `<span class="tk-cost-tag" title="${esc(costTip)}">≈${esc(fmtCost(modelEst.totalUsd))}</span>` : ''}
               <span class="tk-qpill tone-${qInfo.tone}">${esc(qInfo.text)}</span>
@@ -657,15 +693,16 @@ window.IslandTokens = (() => {
         if (providerFilter !== 'all' && providerFilter !== '__quota__' && m.provider !== providerFilter) return false;
         if (q) {
           const pName = providerInfo(m.provider).name.toLowerCase();
-          if (!m.model.toLowerCase().includes(q) && !m.provider.toLowerCase().includes(q) && !pName.includes(q)) return false;
+          const sName = String(m._sourceLabel || '').toLowerCase();
+          if (!m.model.toLowerCase().includes(q) && !m.provider.toLowerCase().includes(q) && !pName.includes(q) && !sName.includes(q)) return false;
         }
         return true;
       });
       const list = [...filtered];
       if (sortBy === 'cost' && costEst?.byModel) {
         list.sort((a, b) => {
-          const ca = costEst.byModel.get(JSON.stringify([a.provider, a.model]))?.totalUsd ?? -1;
-          const cb = costEst.byModel.get(JSON.stringify([b.provider, b.model]))?.totalUsd ?? -1;
+          const ca = costEst.byModel.get(modelKey(a))?.totalUsd ?? -1;
+          const cb = costEst.byModel.get(modelKey(b))?.totalUsd ?? -1;
           return cb - ca || volume(b) - volume(a);
         });
       } else if (sortBy === 'calls') list.sort((a, b) => b.calls - a.calls || volume(b) - volume(a));
@@ -768,7 +805,7 @@ window.IslandTokens = (() => {
         listEl.innerHTML = '<div class="tk-empty tk-empty-inline">没有匹配的模型，试试切换筛选条件</div>';
       } else {
         listEl.innerHTML = shown.map(m => {
-          const mk = JSON.stringify([m.provider, m.model]);
+          const mk = modelKey(m);
           return modelRow(
             m,
             total,
@@ -785,18 +822,75 @@ window.IslandTokens = (() => {
       reportIslandRect();
     }
 
-    function currentPeriod() {
-      const raw = data?.periods?.find(period => period.days === days) || null;
-      if (!raw) return null;
-      if (source === 'magpie' || !getProviders) return raw;
+    function bindSourcePeriodQuotas(srcId, raw) {
+      if (!raw || srcId === 'magpie' || !getProviders) return raw;
       const provs = getProviders();
       return {
         ...raw,
         models: raw.models.map((m) => ({
           ...m,
-          accounts: m.accounts?.length ? m.accounts : buildProviderQuotaAccounts(source, m, provs),
+          accounts: m.accounts?.length ? m.accounts : buildProviderQuotaAccounts(srcId, m, provs),
         })),
       };
+    }
+
+    function currentAllMerged() {
+      if (!pricing?.mergeSourcePeriods) return null;
+      const entries = [];
+      let latestReadAt = 0;
+      let anyPartial = false;
+      let skipped = 0;
+      for (const s of tokenSourcesList()) {
+        const res = cacheBySource[s.id];
+        if (!res?.ok) continue;
+        if (res.readAt > latestReadAt) latestReadAt = res.readAt;
+        if (res.partial) anyPartial = true;
+        if (res.skipped) skipped += res.skipped;
+        const raw = res.periods?.find((period) => period.days === days) || null;
+        if (!raw) continue;
+        entries.push({
+          id: s.id,
+          label: s.label,
+          color: s.color,
+          period: bindSourcePeriodQuotas(s.id, raw),
+        });
+      }
+      if (!entries.length) return null;
+      const merged = pricing.mergeSourcePeriods(entries, days, { excluded: allExcluded });
+      return { ...merged, readAt: latestReadAt || Date.now(), partial: anyPartial, skipped };
+    }
+
+    function allSourcesBreakdownHtml(merged) {
+      if (!merged?.sources?.length) return '';
+      const cards = merged.sources.map((s) => {
+        const costText = s.totalUsd != null ? `≈${fmtCost(s.totalUsd)}${s.partial ? '+' : ''}` : '未定价';
+        const tip = `${s.label} · ${exact.format(s.volume)} Tokens · ${exact.format(s.calls)} 次${s.totalUsd != null ? ' · 约 ' + fmtCost(s.totalUsd) : ''}（点击${s.included ? '排除' : '重新纳入'}汇总）`;
+        return `<button type="button" class="tk-src-card ${s.included ? 'is-on' : 'is-off'}" data-toggle-src="${esc(s.id)}" aria-pressed="${s.included}" title="${esc(tip)}">
+          <div class="tk-src-card-top">
+            <span class="tk-pdot" style="background:${s.color}"></span>
+            <span class="tk-src-card-name">${esc(s.label)}</span>
+            <span class="tk-src-card-state">${s.included ? '✓' : '已排'}</span>
+          </div>
+          <div class="tk-src-card-val">
+            <b>${fmt(s.volume)}</b>
+            <span class="tk-src-card-cost">${esc(costText)}</span>
+          </div>
+        </button>`;
+      }).join('');
+      const includedCount = merged.sources.filter((s) => s.included).length;
+      const hint = includedCount > 1
+        ? '<div class="tk-all-hint">点击渠道卡可勾选/排除 · 若客户端经由 Magpie 代理可排除以防重复计数</div>'
+        : '';
+      return `<div class="tk-all-ledger"><div class="tk-all-grid">${cards}</div>${hint}</div>`;
+    }
+
+    function currentPeriod() {
+      if (source === 'all') {
+        const merged = currentAllMerged();
+        return merged ? merged.period : null;
+      }
+      const raw = data?.periods?.find(period => period.days === days) || null;
+      return bindSourcePeriodQuotas(source, raw);
     }
 
     function currentTrendWindow() {
@@ -948,25 +1042,31 @@ window.IslandTokens = (() => {
         return;
       }
       const opened = new Set([...panel.querySelectorAll('details[open]')].map(el => el.dataset.model));
-      const p = currentPeriod();
+      const allMerged = source === 'all' ? currentAllMerged() : null;
+      const p = allMerged ? allMerged.period : currentPeriod();
+      const ledgerHtml = allMerged ? allSourcesBreakdownHtml(allMerged) : '';
+      const viewReadAt = allMerged ? allMerged.readAt : data?.readAt;
       if (!p) {
         const message = !data ? `正在汇总${meta.label}用量…` : data.reason === 'missing'
           ? meta.missing : '读取用量失败，请检查目录和权限后刷新。';
         panel.innerHTML = sourceTabsHtml() + liveStripHtml() + '<div class="tk-empty">' + message + '</div>';
         status.textContent = data ? '未连接' : '读取中…';
       } else if (p.models.length === 0) {
-        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p, null) + '<div class="tk-empty">所选时段暂无调用记录</div>';
-        status.textContent = data.quotaError ? '额度快照读取失败' : data.partial
-          ? '部分历史文件读取受限' : data.skipped
-            ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
+        const emptyMsg = source === 'all' && allMerged?.sources?.length
+          ? '已排除全部来源，点击上方渠道卡片重新勾选'
+          : '所选时段暂无调用记录';
+        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p, null) + ledgerHtml + `<div class="tk-empty">${emptyMsg}</div>`;
+        status.textContent = data?.quotaError ? '额度快照读取失败' : (allMerged?.partial || data?.partial)
+          ? '部分历史文件读取受限' : (allMerged?.skipped || data?.skipped)
+            ? '已跳过 ' + (allMerged?.skipped || data?.skipped) + ' 条异常记录' : (viewReadAt ? '读取于 ' + time.format(viewReadAt) : '');
       } else {
         // Keep active search input focused if user is typing during background refresh.
         const searchFocused = document.activeElement?.id === 'tk-search-input';
         const selStart = searchFocused ? document.activeElement.selectionStart : null;
         const selEnd = searchFocused ? document.activeElement.selectionEnd : null;
-        const costEst = pricing ? pricing.estimatePeriodCost(p, pricingOpts()) : null;
+        const costEst = allMerged ? allMerged.cost : (pricing ? pricing.estimatePeriodCost(p, pricingOpts()) : null);
 
-        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p, costEst) + buildControlsHtml(p, costEst) + '<div class="tk-list" id="tk-list"></div>';
+        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p, costEst) + ledgerHtml + buildControlsHtml(p, costEst) + '<div class="tk-list" id="tk-list"></div>';
         // Preserve opened models across full re-renders when not resetting.
         const listEl = byId('tk-list');
         const now = Date.now();
@@ -981,7 +1081,7 @@ window.IslandTokens = (() => {
         }
         listEl.innerHTML = shown.length
           ? shown.map(m => {
-              const mk = JSON.stringify([m.provider, m.model]);
+              const mk = modelKey(m);
               return modelRow(
                 m,
                 total,
@@ -1002,12 +1102,23 @@ window.IslandTokens = (() => {
             if (selStart != null && selEnd != null) inp.setSelectionRange(selStart, selEnd);
           }
         }
-        status.textContent = data.quotaError ? '额度快照读取失败' : data.partial
-          ? '部分历史文件已跳过' : data.skipped
-            ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
+        status.textContent = data?.quotaError ? '额度快照读取失败' : (allMerged?.partial || data?.partial)
+          ? '部分历史文件已跳过' : (allMerged?.skipped || data?.skipped)
+            ? '已跳过 ' + (allMerged?.skipped || data?.skipped) + ' 条异常记录' : (viewReadAt ? '读取于 ' + time.format(viewReadAt) : '');
       }
       panel.scrollTop = lastScroll;
       reportIslandRect();
+    }
+
+    async function fetchSingleSource(srcId) {
+      const meta = sourceMeta(srcId);
+      if (meta.isTrend && window.islandAPI.getQuotaTrend) {
+        return window.islandAPI.getQuotaTrend(meta.providerId);
+      }
+      if (srcId === 'magpie' || !window.islandAPI.getLocalTokens) {
+        return window.islandAPI.getMagpieUsage();
+      }
+      return window.islandAPI.getLocalTokens(srcId);
     }
 
     async function refresh(targetSource = source) {
@@ -1015,19 +1126,34 @@ window.IslandTokens = (() => {
       const seq = ++reqSeq;
       loading = true;
       refreshButton.classList.add('spinning');
-      refreshDetectedSources();
       try {
-        const meta = sourceMeta(targetSource);
-        const result = meta.isTrend && window.islandAPI.getQuotaTrend
-          ? await window.islandAPI.getQuotaTrend(meta.providerId)
-          : (targetSource === 'magpie' || !window.islandAPI.getLocalTokens
-            ? await window.islandAPI.getMagpieUsage()
-            : await window.islandAPI.getLocalTokens(targetSource));
-        const initial = !cacheBySource[targetSource]?.ok;
-        cacheBySource[targetSource] = result;
-        if (seq === reqSeq && targetSource === source) {
-          data = result;
-          render(initial);
+        if (targetSource === 'all') {
+          await refreshDetectedSources();
+          const targets = tokenSourcesList();
+          const hadAny = targets.some((s) => cacheBySource[s.id]?.ok);
+          const results = await Promise.allSettled(targets.map((s) => fetchSingleSource(s.id)));
+          let okCount = 0;
+          results.forEach((r, idx) => {
+            if (r.status === 'fulfilled' && r.value) {
+              cacheBySource[targets[idx].id] = r.value;
+              if (r.value.ok) okCount++;
+            }
+          });
+          const summaryObj = { ok: okCount > 0, reason: okCount > 0 ? undefined : 'missing', readAt: Date.now() };
+          cacheBySource.all = summaryObj;
+          if (seq === reqSeq && source === 'all') {
+            data = summaryObj;
+            render(!hadAny);
+          }
+        } else {
+          refreshDetectedSources();
+          const result = await fetchSingleSource(targetSource);
+          const initial = !cacheBySource[targetSource]?.ok;
+          cacheBySource[targetSource] = result;
+          if (seq === reqSeq && targetSource === source) {
+            data = result;
+            render(initial);
+          }
         }
       } catch {
         if (seq === reqSeq && targetSource === source) {
@@ -1078,6 +1204,18 @@ window.IslandTokens = (() => {
           data = cacheBySource[source] || null;
           render(true);
           refresh(source);
+        }
+        return;
+      }
+
+      const toggleSrcBtn = e.target.closest('[data-toggle-src]');
+      if (toggleSrcBtn) {
+        const id = toggleSrcBtn.dataset.toggleSrc;
+        if (id) {
+          if (allExcluded.has(id)) allExcluded.delete(id);
+          else allExcluded.add(id);
+          providerFilter = 'all';
+          render(false);
         }
         return;
       }
@@ -1155,6 +1293,15 @@ window.IslandTokens = (() => {
       }
     });
 
+    panel.addEventListener('wheel', e => {
+      const scroller = e.target.closest('.tk-sources.is-multi, .tk-filters');
+      if (!scroller || scroller.scrollWidth <= scroller.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        scroller.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+
     panel.addEventListener('input', e => {
       if (e.target?.id !== 'tk-search-input') return;
       searchQuery = e.target.value || '';
@@ -1229,7 +1376,7 @@ window.IslandTokens = (() => {
       const tabsChanged = lastVisibleSourcesKey !== '' && nextKey !== lastVisibleSourcesKey;
       lastVisibleSourcesKey = nextKey;
       if (sourceMeta().isTrend) refresh();
-      else if (source !== 'magpie' || tabsChanged) render(false);
+      else if ((source !== 'magpie' || tabsChanged) && !panel.querySelector('#tk-readout.is-hover')) render(false);
     }
 
     return { active, refresh, setLive, tickLive, onProvidersUpdate, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
