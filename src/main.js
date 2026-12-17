@@ -36,7 +36,9 @@ const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./provide
 const { resolveDraftCredentials, testConnection } = require('./account-test');
 const magpie = require('./magpie');
 const { createLocalReader, detectLocalSources } = require('./local-tokens');
+const { createQuotaHistoryStore } = require('./quota-history');
 const getMagpieUsage = magpie.createReader();
+const quotaHistory = createQuotaHistoryStore();
 const localTokenReaders = {
   codex: createLocalReader('codex'),
   antigravity: createLocalReader('antigravity'),
@@ -686,6 +688,7 @@ function buildFullPayload(schedulerPayload) {
 
 function broadcastUpdate(schedulerPayload) {
   const full = buildFullPayload(schedulerPayload);
+  quotaHistory.recordPayload(full);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('usage:update', full);
   }
@@ -767,6 +770,7 @@ function setupIpc() {
   ipcMain.handle('island:magpie-usage', () => getMagpieUsage());
   ipcMain.handle('island:magpie-live', () => magpieLive.getSnapshot());
   ipcMain.handle('island:local-sources', () => detectLocalSources());
+  ipcMain.handle('island:quota-trend', (_e, providerId) => quotaHistory.getProviderTrend(String(providerId || 'gemini')));
   ipcMain.handle('island:local-tokens', (_e, source) => {
     const reader = localTokenReaders[source];
     if (reader) return reader();
@@ -986,6 +990,7 @@ if (!gotLock) {
     if (dndTimer) clearInterval(dndTimer);
     if (scheduler) scheduler.stop();
     magpieLive.stop();
+    quotaHistory.stop();
     Object.values(localTokenReaders).forEach((reader) => reader.stop());
   });
 

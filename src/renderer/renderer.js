@@ -738,6 +738,7 @@ window.islandAPI.onUsageUpdate((payload) => {
   state.config = { ...state.config, ...(payload.config || {}) };
   state.updatedAt = payload.updatedAt || state.updatedAt;
   renderAll();
+  tokenView.onProvidersUpdate?.();
 });
 
 window.islandAPI.onModeChange(({ mode }) => {

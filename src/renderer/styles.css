@@ -417,6 +417,7 @@ svg, .dot { flex: none; }
 .tk-bar i[style="height:0.00%"] + b, .tk-bar b.is-cache, .tk-bar b.is-calls { border-radius: 3px; }
 .tk-bar b.is-cache { background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 62%, var(--ok))); }
 .tk-bar b.is-calls { background: linear-gradient(180deg, var(--ok), color-mix(in srgb, var(--ok) 68%, var(--accent))); }
+.tk-bar b.is-trend { border-radius: 3px; background: linear-gradient(180deg, #a78bfa, color-mix(in srgb, #8b5cf6 65%, var(--accent))); }
 .tk-axis { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); margin-bottom: 8px; }
 .tk-axis .is-now { color: var(--accent); font-weight: 600; }
 .tk-legend { font-size: 11px; flex-wrap: wrap; justify-content: flex-start; gap: 6px 12px; }
@@ -569,6 +570,34 @@ svg, .dot { flex: none; }
 .tk-quota-right .live { padding: 1px 5px; font-size: 10px; }
 .tk-empty { text-align: center; padding: 26px 12px; color: var(--sub); margin-top: 8px; }
 .tk-empty-inline { grid-column: 1 / -1; margin-top: 0; }
+.tk-trend-note {
+  margin-top: 6px; padding-top: 7px; border-top: 1px solid var(--line);
+  font-size: 10.5px; color: var(--muted); line-height: 1.45;
+}
+.tk-trend-card {
+  margin-top: 8px; padding: 11px 13px; border-radius: 14px;
+  border: 1px solid var(--line); background: var(--surface);
+}
+.tk-trend-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-size: 11.5px; color: var(--muted);
+}
+.tk-trend-card-head b { color: var(--ink); font-weight: 620; }
+.tk-trend-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.tk-trend-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 8px; background: var(--inset); font-size: 11px;
+}
+.tk-trend-time { color: var(--muted); }
+.tk-trend-delta {
+  font-size: 10.5px; font-weight: 620; padding: 1px 6px; border-radius: 5px;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+.tk-trend-delta.is-reset {
+  color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent);
+}
+.tk-trend-val { color: var(--ink); font-weight: 600; }
+.tk-trend-hint { font-size: 11px; color: var(--sub); line-height: 1.5; }
 #token-view > .tk-empty:first-child { margin-top: 0; }
 
 @media (prefers-reduced-motion: reduce) {

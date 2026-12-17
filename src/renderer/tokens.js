@@ -140,6 +140,7 @@ window.IslandTokens = (() => {
     { id: 'magpie', label: 'Magpie 网关', color: '#87e8ff', footer: 'Magpie · 本机网关', missing: '未找到 Magpie 记录，请检查本机用量目录。' },
     { id: 'codex', label: 'Codex 本机', color: '#10a37f', footer: 'Codex · 本机日志（不含云端）', missing: '未找到本机 Codex 会话日志（~/.codex/sessions）。' },
     { id: 'antigravity', label: 'Antigravity', color: '#4285f4', footer: 'Antigravity · 本机历史（非公开格式）', missing: '未找到本机 Antigravity 对话历史数据库。' },
+    { id: 'gemini-trend', label: 'Gemini 趋势', color: '#8b5cf6', optional: true, isTrend: true, providerId: 'gemini', footer: 'Gemini Pro · 被动记录本机百分比趋势（0 额外请求）', missing: '等待 Gemini Pro 首次刷新后自动开始记录百分比趋势。' },
     { id: 'claude', label: 'Claude Code', color: '#d97757', optional: true, footer: 'Claude Code · 本机日志（~/.claude/projects）', missing: '未找到本机 Claude Code 会话日志。' },
     { id: 'gemini', label: 'Gemini CLI', color: '#8b5cf6', optional: true, footer: 'Gemini CLI · 本机日志（~/.gemini/tmp）', missing: '未找到本机 Gemini CLI 会话日志。' },
     { id: 'opencode', label: 'OpenCode', color: '#06b6d4', optional: true, footer: 'OpenCode · 本机日志（opencode.db）', missing: '未找到本机 OpenCode 会话数据库或日志。' },
@@ -217,10 +218,11 @@ window.IslandTokens = (() => {
     const overview = byId('btn-overview');
     const active = () => !panel.hidden;
 
-    let source = 'magpie';      // 'magpie' | 'codex' | 'antigravity' | 'claude' | 'gemini' | 'opencode'
+    let source = 'magpie';      // 'magpie' | 'codex' | 'antigravity' | 'gemini-trend' | 'claude' | 'gemini' | 'opencode'
     let detectedSources = {};
     let days = 1;
     let chartMetric = 'tokens'; // 'tokens' | 'cache' | 'calls'
+    let trendWindowId = '';     // selected window id inside trend view
     let providerFilter = 'all'; // 'all' | '__quota__' | <provider slug>
     let sortBy = 'tokens';      // 'tokens' | 'cost' | 'calls' | 'cache' | 'quota'
     let currency = 'USD';       // 'USD' | 'CNY'
@@ -262,8 +264,16 @@ window.IslandTokens = (() => {
       return SOURCES.find((s) => s.id === id) || SOURCES[0];
     }
 
+    function hasEnabledProvider(pid) {
+      return Boolean(getProviders && (getProviders() || []).some((p) => p.enabled && p.providerId === pid));
+    }
+
     function visibleSources() {
-      return SOURCES.filter((s) => !s.optional || detectedSources[s.id] || source === s.id);
+      return SOURCES.filter((s) => {
+        if (!s.optional) return true;
+        if (s.isTrend) return hasEnabledProvider(s.providerId) || source === s.id;
+        return detectedSources[s.id] || source === s.id;
+      });
     }
 
     function sourceTabsHtml() {
@@ -783,11 +793,154 @@ window.IslandTokens = (() => {
       };
     }
 
+    function currentTrendWindow() {
+      if (!data?.ok || !Array.isArray(data.periods)) return null;
+      const period = data.periods.find((p) => p.days === days);
+      if (!period || !period.windows?.length) return null;
+      const win = period.windows.find((w) => w.id === trendWindowId) || period.windows[0];
+      trendWindowId = win.id;
+      return { period, win };
+    }
+
+    function trendBucketLabel(i) {
+      if (days === 1) return String(i).padStart(2, '0') + ':00';
+      const d = new Date(data.readAt || Date.now());
+      d.setDate(d.getDate() - days + 1 + i);
+      return (d.getMonth() + 1) + '/' + d.getDate();
+    }
+
+    function trendDefaultReadout(win) {
+      const parts = [];
+      if (win.totalBurned > 0) parts.push(`${days === 1 ? '今日' : `近 ${days} 天`}累耗 ${exact.format(win.totalBurned)}%`);
+      else parts.push('已开始被动记录 · 有变化时绘制增量');
+      if (win.peakUsed != null) parts.push('峰值已用 ' + exact.format(win.peakUsed) + '%');
+      if (win.resets > 0) parts.push(`重置 ${win.resets} 次`);
+      return parts.join(' · ');
+    }
+
+    function trendBarReadout(b, i) {
+      const lbl = trendBucketLabel(i);
+      const parts = [lbl];
+      if (b.burned > 0) parts.push('消耗 +' + exact.format(b.burned) + '%');
+      if (b.peakUsed != null) parts.push('峰值已用 ' + exact.format(b.peakUsed) + '%');
+      if (b.samples > 0) parts.push(b.samples + ' 次采样');
+      else parts.push('暂无采样');
+      return parts.join(' · ');
+    }
+
+    function renderTrendView(meta) {
+      const now = Date.now();
+      const matchedProviders = (getProviders ? getProviders() : [])
+        .filter((p) => p.enabled && p.providerId === meta.providerId);
+      const liveCardsHtml = matchedProviders.map((p) => {
+        const snap = p.snapshot;
+        if (!snap?.ok || !Array.isArray(snap.windows) || !snap.windows.length) return '';
+        const rows = snap.windows.map((w) => {
+          const resetMs = w.resetsAt ? Date.parse(w.resetsAt) : null;
+          const pct = typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)
+            ? Math.max(0, Math.min(100, 100 - w.usedPercent)) : null;
+          return windowRow({
+            name: w.title || '额度',
+            unit: '',
+            scope: '',
+            resetsAt: Number.isFinite(resetMs) ? resetMs : null,
+            percent: pct,
+            left: null,
+          }, now);
+        }).join('');
+        return `<div class="tk-trend-card">
+          <div class="tk-trend-card-head">
+            <b>${esc(p.name)}${snap.plan ? ' · ' + esc(snap.plan) : ''}</b>
+            <span>实时额度窗口</span>
+          </div>
+          ${rows}
+        </div>`;
+      }).filter(Boolean).join('');
+
+      const info = currentTrendWindow();
+      if (!info) {
+        panel.innerHTML = sourceTabsHtml()
+          + (liveCardsHtml || '')
+          + `<div class="tk-empty">${esc(meta.missing)}</div>`;
+        status.textContent = data ? '等待首次采样' : '读取中…';
+        return;
+      }
+
+      const { period, win } = info;
+      const useBurn = win.series.some((b) => b.burned > 0);
+      const peakVal = Math.max(1, ...win.series.map((b) => (useBurn ? b.burned : (b.peakUsed || 0))));
+      const marks = days === 1 ? [0, 6, 12, 18, 23] : days === 7 ? [0, 2, 4, 6] : [0, 7, 14, 21, 29];
+      const nowIdx = days === 1 ? new Date(data.readAt || now).getHours() : win.series.length - 1;
+      const axis = [];
+      const bars = win.series.map((b, i) => {
+        const lbl = trendBucketLabel(i);
+        const isNow = i === nowIdx;
+        if (marks.includes(i)) axis.push(`<span class="${isNow ? 'is-now' : ''}">${lbl}</span>`);
+        const val = useBurn ? b.burned : (b.peakUsed || 0);
+        const h = val > 0 ? Math.max(5, (100 * val) / peakVal) : 0;
+        const tip = trendBarReadout(b, i);
+        return `<span class="tk-bar ${isNow ? 'is-now' : ''} ${val > 0 ? 'has-val' : ''}" data-trend-idx="${i}" title="${esc(tip)}"><b class="is-trend" style="height:${Math.min(100, h).toFixed(2)}%"></b></span>`;
+      });
+
+      const winButtons = period.windows.map((w) =>
+        `<button data-trend-win="${esc(w.id)}" aria-pressed="${w.id === win.id}">${esc(w.title)}</button>`
+      ).join('');
+
+      const heroNum = useBurn ? exact.format(win.totalBurned) + '%' : (win.latestUsed != null ? exact.format(win.latestUsed) + '%' : '0%');
+      const heroUnit = useBurn ? `${win.title} 累计消耗` : `${win.title} 当前已用`;
+      const leftPct = win.latestUsed != null ? Math.max(0, Math.round((100 - win.latestUsed) * 10) / 10) : null;
+
+      const heroHtml = `<div class="tk-hero">
+        <div class="tk-top">
+          <div class="tk-total-group">
+            <strong>${esc(heroNum)}</strong>
+            <span class="tk-unit">${esc(heroUnit)}</span>
+          </div>
+          <div class="tk-badges">
+            ${leftPct != null ? `<span class="tk-hit-pill">余 ${exact.format(leftPct)}%</span>` : ''}
+            <span class="tk-calls-pill">${exact.format(win.samples)} 采样</span>
+          </div>
+        </div>
+        <div class="tk-chart-head">
+          <span class="tk-readout" id="tk-readout">${esc(trendDefaultReadout(win))}</span>
+          <div class="tk-metric-seg" role="group" aria-label="额度窗口">${winButtons}</div>
+        </div>
+        <div class="tk-chart metric-trend" role="img" aria-label="百分比消耗趋势图">${bars.join('')}</div>
+        <div class="tk-axis" aria-hidden="true">${axis.join('')}</div>
+        <div class="tk-trend-note">被动记录概览页轮询百分比 · 不增加 Google 请求 · 官方未提供网页端 Token 明细</div>
+      </div>`;
+
+      const changesHtml = win.changes.length
+        ? `<div class="tk-trend-card">
+            <div class="tk-trend-card-head">
+              <b>${esc(win.title)} · 近期变化记录</b>
+              <span>共 ${win.changes.length} 次变动</span>
+            </div>
+            <div class="tk-trend-list">${win.changes.slice(0, 8).map((c) => `
+              <div class="tk-trend-row">
+                <span class="tk-trend-time">${esc(time.format(c.ts))}</span>
+                <span class="tk-trend-delta ${c.reset ? 'is-reset' : ''}">${c.reset ? '窗口重置' : '+' + exact.format(c.delta) + '%'}</span>
+                <b class="tk-trend-val">已用 ${exact.format(c.used)}%</b>
+              </div>
+            `).join('')}</div>
+          </div>`
+        : `<div class="tk-trend-card tk-trend-hint">已记录 ${data.sampleCount} 条基准快照（始于 ${data.firstAt ? esc(time.format(data.firstAt)) : '刚刚'}），后续每次概览刷新检测到百分比变化时会自动绘制消耗曲线。</div>`;
+
+      panel.innerHTML = sourceTabsHtml() + heroHtml + liveCardsHtml + changesHtml;
+      status.textContent = '记录于 ' + time.format(data.lastAt || data.readAt || now);
+    }
+
     function render(reset = false) {
       if (!active()) return;
       const meta = sourceMeta();
       if (sourceLabel) sourceLabel.textContent = meta.footer;
       const lastScroll = reset ? 0 : panel.scrollTop;
+      if (meta.isTrend) {
+        renderTrendView(meta);
+        panel.scrollTop = lastScroll;
+        reportIslandRect();
+        return;
+      }
       const opened = new Set([...panel.querySelectorAll('details[open]')].map(el => el.dataset.model));
       const p = currentPeriod();
       if (!p) {
@@ -858,9 +1011,12 @@ window.IslandTokens = (() => {
       refreshButton.classList.add('spinning');
       refreshDetectedSources();
       try {
-        const result = targetSource === 'magpie' || !window.islandAPI.getLocalTokens
-          ? await window.islandAPI.getMagpieUsage()
-          : await window.islandAPI.getLocalTokens(targetSource);
+        const meta = sourceMeta(targetSource);
+        const result = meta.isTrend && window.islandAPI.getQuotaTrend
+          ? await window.islandAPI.getQuotaTrend(meta.providerId)
+          : (targetSource === 'magpie' || !window.islandAPI.getLocalTokens
+            ? await window.islandAPI.getMagpieUsage()
+            : await window.islandAPI.getLocalTokens(targetSource));
         const initial = !cacheBySource[targetSource]?.ok;
         cacheBySource[targetSource] = result;
         if (seq === reqSeq && targetSource === source) {
@@ -936,6 +1092,16 @@ window.IslandTokens = (() => {
         return;
       }
 
+      const trendWinBtn = e.target.closest('[data-trend-win]');
+      if (trendWinBtn) {
+        const next = trendWinBtn.dataset.trendWin;
+        if (next && next !== trendWindowId) {
+          trendWindowId = next;
+          render(false);
+        }
+        return;
+      }
+
       const filterBtn = e.target.closest('[data-filter]');
       if (filterBtn) {
         const next = filterBtn.dataset.filter;
@@ -992,6 +1158,16 @@ window.IslandTokens = (() => {
     });
 
     panel.addEventListener('mouseover', e => {
+      const trendBar = e.target.closest('.tk-bar[data-trend-idx]');
+      if (trendBar) {
+        const info = currentTrendWindow();
+        const idx = Number(trendBar.dataset.trendIdx);
+        const readout = byId('tk-readout');
+        if (!info || !readout || !info.win.series[idx]) return;
+        readout.textContent = trendBarReadout(info.win.series[idx], idx);
+        readout.classList.add('is-hover');
+        return;
+      }
       const bar = e.target.closest('.tk-bar[data-bar-idx]');
       if (!bar) return;
       const p = currentPeriod();
@@ -1005,9 +1181,16 @@ window.IslandTokens = (() => {
     panel.addEventListener('mouseout', e => {
       const chartEl = e.target.closest('.tk-chart');
       if (!chartEl || chartEl.contains(e.relatedTarget)) return;
-      const p = currentPeriod();
       const readout = byId('tk-readout');
-      if (!p || !readout) return;
+      if (!readout) return;
+      if (sourceMeta().isTrend) {
+        const info = currentTrendWindow();
+        if (info) readout.textContent = trendDefaultReadout(info.win);
+        readout.classList.remove('is-hover');
+        return;
+      }
+      const p = currentPeriod();
+      if (!p) return;
       readout.textContent = defaultReadout(p);
       readout.classList.remove('is-hover');
     });
@@ -1031,7 +1214,13 @@ window.IslandTokens = (() => {
       }
       reportIslandRect();
     }, true);
-    return { active, refresh, setLive, tickLive, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
+    function onProvidersUpdate() {
+      if (!active()) return;
+      if (sourceMeta().isTrend) refresh();
+      else render(false);
+    }
+
+    return { active, refresh, setLive, tickLive, onProvidersUpdate, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
   }
 
   return { create, shortModelName };
