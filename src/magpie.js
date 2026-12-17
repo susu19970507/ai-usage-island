@@ -113,11 +113,16 @@ function modelQuota(source, model) {
   return { ...source, windows };
 }
 
+function monthAge(nowDate, d) {
+  return (nowDate.getFullYear() - d.getFullYear()) * 12 + (nowDate.getMonth() - d.getMonth());
+}
+
 function aggregate(now, quotas) {
-  const today = localDay(new Date(now));
-  const periods = [1, 7, 30].map(days => ({
-    ...empty(), days,
-    series: Array.from({ length: days === 1 ? 24 : days }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 })),
+  const nowDate = new Date(now);
+  const today = localDay(nowDate);
+  const periods = [1, 7, 30, 0].map(days => ({
+    ...empty(), days, firstAt: null,
+    series: Array.from({ length: days === 1 ? 24 : (days === 0 ? 12 : days) }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 })),
     models: new Map(),
   }));
   let skipped = 0;
@@ -128,21 +133,29 @@ function aggregate(now, quotas) {
     }
     if (row.rejected || (!row.provider && row.status >= 400)) return;
     const time = new Date(row.t);
+    const ts = time.getTime();
     const age = today - localDay(time);
-    if (age < 0 || age >= 30 || time > now) return;
+    if (age < 0 || ts > now) return;
+    const mAge = monthAge(nowDate, time);
     const model = label(row.model, '未知模型');
     const provider = label(row.provider, '其他网关');
     const id = JSON.stringify([provider, model]);
     const key = typeof row.provider === 'string' && typeof row.providerAccount === 'string' && row.providerAccount
       ? (row.provider + '/' + row.providerAccount).toLowerCase() : '';
     for (const period of periods) {
-      if (age >= period.days) continue;
+      if (period.days > 0 && age >= period.days) continue;
+      if (period.firstAt === null || ts < period.firstAt) period.firstAt = ts;
       add(period, row);
-      const bucket = period.series[period.days === 1 ? time.getHours() : period.days - 1 - age];
-      bucket.input += count(row.in);
-      bucket.output += count(row.out);
-      bucket.cacheRead += count(row.cache_read);
-      if (!row.handed_on) bucket.calls++;
+      const bucketIdx = period.days === 1
+        ? time.getHours()
+        : (period.days === 0 ? (mAge >= 0 && mAge < 12 ? 11 - mAge : -1) : period.days - 1 - age);
+      const bucket = bucketIdx >= 0 ? period.series[bucketIdx] : null;
+      if (bucket) {
+        bucket.input += count(row.in);
+        bucket.output += count(row.out);
+        bucket.cacheRead += count(row.cache_read);
+        if (!row.handed_on) bucket.calls++;
+      }
       let group = period.models.get(id);
       if (!group) {
         group = { ...empty(), provider, model, accounts: new Map() };

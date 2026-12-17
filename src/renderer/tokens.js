@@ -440,9 +440,25 @@ window.IslandTokens = (() => {
       return volume(v);
     }
 
+    function formatShortDate(ms) {
+      if (!Number.isFinite(ms)) return '';
+      const d = new Date(ms);
+      return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+    }
+
+    function monthBucketLabel(i, refMs) {
+      const ref = new Date(refMs || Date.now());
+      const d = new Date(ref.getFullYear(), ref.getMonth() - (11 - i), 1);
+      return d.getFullYear() === ref.getFullYear()
+        ? (d.getMonth() + 1) + '月'
+        : String(d.getFullYear()).slice(2) + '/' + (d.getMonth() + 1);
+    }
+
     function bucketLabel(i) {
       if (days === 1) return String(i).padStart(2, '0') + ':00';
-      const d = new Date(data?.readAt || Date.now());
+      const refMs = data?.readAt || Date.now();
+      if (days === 0) return monthBucketLabel(i, refMs);
+      const d = new Date(refMs);
       d.setDate(d.getDate() - days + 1 + i);
       return (d.getMonth() + 1) + '/' + d.getDate();
     }
@@ -451,8 +467,9 @@ window.IslandTokens = (() => {
       const peak = Math.max(0, ...p.series.map(bucketValue));
       const unit = chartMetric === 'calls' ? ' 次' : '';
       const parts = [];
-      if (peak > 0) parts.push('峰值 ' + (chartMetric === 'calls' ? exact.format(peak) : fmt(peak)) + unit);
-      else parts.push(days === 1 ? '按小时统计' : `近 ${days} 天统计`);
+      if (days === 0 && p.firstAt) parts.push('累计自 ' + formatShortDate(p.firstAt));
+      if (peak > 0) parts.push((days === 0 ? '月峰 ' : '峰值 ') + (chartMetric === 'calls' ? exact.format(peak) : fmt(peak)) + unit);
+      else parts.push(days === 1 ? '按小时统计' : (days === 0 ? '近 12 个月趋势' : `近 ${days} 天统计`));
       if (p.avgTtftMs) parts.push('首字 ' + formatLatency(p.avgTtftMs));
       if (p.tokPerSec) parts.push(p.tokPerSec + ' t/s');
       return parts.join(' · ');
@@ -479,7 +496,7 @@ window.IslandTokens = (() => {
     function chart(period) {
       const peak = Math.max(1, ...period.series.map(bucketValue));
       const axis = [];
-      const marks = days === 1 ? [0, 6, 12, 18, 23] : days === 7 ? [0, 2, 4, 6] : [0, 7, 14, 21, 29];
+      const marks = days === 1 ? [0, 6, 12, 18, 23] : days === 0 ? [0, 3, 6, 9, 11] : days === 7 ? [0, 2, 4, 6] : [0, 7, 14, 21, 29];
       const nowIdx = days === 1 ? new Date(data?.readAt || Date.now()).getHours() : period.series.length - 1;
       const bars = period.series.map((v, i) => {
         const lbl = bucketLabel(i);
@@ -510,7 +527,7 @@ window.IslandTokens = (() => {
             <button data-metric="calls" aria-pressed="${chartMetric === 'calls'}">次数</button>
           </div>
         </div>
-        <div class="tk-chart metric-${chartMetric}" role="img" aria-label="${days === 1 ? '按小时' : '按天'}趋势图">${bars.join('')}</div>
+        <div class="tk-chart metric-${chartMetric}" role="img" aria-label="${days === 1 ? '按小时' : (days === 0 ? '按月' : '按天')}趋势图">${bars.join('')}</div>
         <div class="tk-axis" aria-hidden="true">${axis.join('')}</div>`;
     }
 
@@ -904,15 +921,21 @@ window.IslandTokens = (() => {
 
     function trendBucketLabel(i) {
       if (days === 1) return String(i).padStart(2, '0') + ':00';
-      const d = new Date(data.readAt || Date.now());
+      const refMs = data?.readAt || Date.now();
+      if (days === 0) return monthBucketLabel(i, refMs);
+      const d = new Date(refMs);
       d.setDate(d.getDate() - days + 1 + i);
       return (d.getMonth() + 1) + '/' + d.getDate();
     }
 
     function trendDefaultReadout(win) {
       const parts = [];
-      if (win.totalBurned > 0) parts.push(`${days === 1 ? '今日' : `近 ${days} 天`}累耗 ${exact.format(win.totalBurned)}%`);
-      else parts.push('已开始被动记录 · 有变化时绘制增量');
+      if (win.totalBurned > 0) {
+        const prefix = days === 1 ? '今日' : (days === 0 ? '累计' : `近 ${days} 天`);
+        parts.push(`${prefix}累耗 ${exact.format(win.totalBurned)}%`);
+      } else {
+        parts.push('已开始被动记录 · 有变化时绘制增量');
+      }
       if (win.peakUsed != null) parts.push('峰值已用 ' + exact.format(win.peakUsed) + '%');
       if (win.resets > 0) parts.push(`重置 ${win.resets} 次`);
       return parts.join(' · ');
@@ -969,7 +992,7 @@ window.IslandTokens = (() => {
       const { period, win } = info;
       const useBurn = win.series.some((b) => b.burned > 0);
       const peakVal = Math.max(1, ...win.series.map((b) => (useBurn ? b.burned : (b.peakUsed || 0))));
-      const marks = days === 1 ? [0, 6, 12, 18, 23] : days === 7 ? [0, 2, 4, 6] : [0, 7, 14, 21, 29];
+      const marks = days === 1 ? [0, 6, 12, 18, 23] : days === 0 ? [0, 3, 6, 9, 11] : days === 7 ? [0, 2, 4, 6] : [0, 7, 14, 21, 29];
       const nowIdx = days === 1 ? new Date(data.readAt || now).getHours() : win.series.length - 1;
       const axis = [];
       const bars = win.series.map((b, i) => {

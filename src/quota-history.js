@@ -9,13 +9,17 @@ const path = require('node:path');
 const { DATA_DIR } = require('./store');
 
 const DEFAULT_HISTORY_FILE = path.join(DATA_DIR, 'quota-history.json');
-const MAX_AGE_MS = 31 * 86400 * 1000;
-const MAX_POINTS_PER_ACCOUNT = 2000;
+const MAX_AGE_MS = 366 * 86400 * 1000;
+const MAX_POINTS_PER_ACCOUNT = 10_000;
 const HEARTBEAT_MS = 15 * 60 * 1000;
 const FLUSH_DEBOUNCE_MS = 3000;
 
 function localDay(d) {
   return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+}
+
+function monthAge(nowDate, d) {
+  return (nowDate.getFullYear() - d.getFullYear()) * 12 + (nowDate.getMonth() - d.getMonth());
 }
 
 function round1(n) {
@@ -83,7 +87,8 @@ function summarizeAccountPoints(points, now = Date.now()) {
     .filter((pt) => pt && Number.isFinite(pt.ts) && pt.ts <= now + 5000 && Array.isArray(pt.w))
     .sort((a, b) => a.ts - b.ts);
 
-  const today = localDay(new Date(now));
+  const nowDate = new Date(now);
+  const today = localDay(nowDate);
   const winMeta = new Map();
   for (const pt of sorted) {
     for (const w of pt.w) {
@@ -92,8 +97,8 @@ function summarizeAccountPoints(points, now = Date.now()) {
     }
   }
 
-  const periods = [1, 7, 30].map((days) => {
-    const bucketCount = days === 1 ? 24 : days;
+  const periods = [1, 7, 30, 0].map((days) => {
+    const bucketCount = days === 1 ? 24 : (days === 0 ? 12 : days);
     const windows = [];
 
     for (const meta of winMeta.values()) {
@@ -118,14 +123,17 @@ function summarizeAccountPoints(points, now = Date.now()) {
         const d = new Date(pt.ts);
         const age = today - localDay(d);
 
-        if (age >= 0 && age < days) {
+        if (age >= 0 && (days === 0 || age < days)) {
           samplesInPeriod++;
           latestUsed = w.used;
           latestResetsAt = w.resetsAt || null;
           if (peakUsed === null || w.used > peakUsed) peakUsed = w.used;
 
-          const idx = days === 1 ? d.getHours() : days - 1 - age;
-          const bucket = series[idx];
+          const mAge = monthAge(nowDate, d);
+          const idx = days === 1
+            ? d.getHours()
+            : (days === 0 ? (mAge >= 0 && mAge < 12 ? 11 - mAge : -1) : days - 1 - age);
+          const bucket = idx >= 0 ? series[idx] : null;
           if (bucket) {
             bucket.samples++;
             bucket.lastUsed = w.used;

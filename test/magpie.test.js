@@ -27,9 +27,9 @@ describe('Local Magpie usage', () => {
       ...request, t: date(age), cache_read: 80, cache_write: 7, reasoning: 2,
     })));
     const { periods } = await read();
-    assert.deepEqual(periods.map(p => p.days), [1, 7, 30]);
-    assert.deepEqual(periods.map(p => p.calls), [1, 3, 5]);
-    assert.deepEqual(periods.map(p => p.series.length), [24, 7, 30]);
+    assert.deepEqual(periods.map(p => p.days), [1, 7, 30, 0]);
+    assert.deepEqual(periods.map(p => p.calls), [1, 3, 5, 6]);
+    assert.deepEqual(periods.map(p => p.series.length), [24, 7, 30, 12]);
     assert.deepEqual(periods[0].series[0], { input: 10, output: 3, cacheRead: 80, calls: 1 });
     assert.equal(periods[1].series[0].input, 10);
     for (const p of periods) {

@@ -220,10 +220,11 @@
 
   function mergeSourcePeriods(entries, days, { excluded = null, now = Date.now() } = {}) {
     const excludedSet = excluded instanceof Set ? excluded : new Set(Array.isArray(excluded) ? excluded : []);
-    const bucketCount = days === 1 ? 24 : days;
+    const bucketCount = days === 1 ? 24 : (days === 0 ? 12 : days);
     const series = Array.from({ length: bucketCount }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 }));
     const merged = {
       days,
+      firstAt: null,
       input: 0,
       output: 0,
       cacheRead: 0,
@@ -266,6 +267,9 @@
       });
 
       if (!included) continue;
+      if (Number.isFinite(p.firstAt) && (merged.firstAt === null || p.firstAt < merged.firstAt)) {
+        merged.firstAt = p.firstAt;
+      }
       merged.input += p.input || 0;
       merged.output += p.output || 0;
       merged.cacheRead += p.cacheRead || 0;

@@ -48,12 +48,18 @@ function addEvent(target, ev) {
   target.calls += ev.calls;
 }
 
+function monthAge(nowDate, d) {
+  return (nowDate.getFullYear() - d.getFullYear()) * 12 + (nowDate.getMonth() - d.getMonth());
+}
+
 function aggregateEvents(events, now = Date.now(), extra = {}) {
-  const today = localDay(new Date(now));
-  const periods = [1, 7, 30].map((days) => ({
+  const nowDate = new Date(now);
+  const today = localDay(nowDate);
+  const periods = [1, 7, 30, 0].map((days) => ({
     ...emptyStats(),
     days,
-    series: Array.from({ length: days === 1 ? 24 : days }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 })),
+    firstAt: null,
+    series: Array.from({ length: days === 1 ? 24 : (days === 0 ? 12 : days) }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 })),
     models: new Map(),
   }));
 
@@ -62,7 +68,8 @@ function aggregateEvents(events, now = Date.now(), extra = {}) {
     if (!ev || !Number.isFinite(ev.ts) || ev.ts > now + 5000) continue;
     const time = new Date(ev.ts);
     const age = today - localDay(time);
-    if (age < 0 || age >= 30) continue;
+    if (age < 0) continue;
+    const mAge = monthAge(nowDate, time);
 
     if (!latest || ev.ts >= latest.at) {
       latest = {
@@ -81,13 +88,19 @@ function aggregateEvents(events, now = Date.now(), extra = {}) {
 
     const id = JSON.stringify([ev.provider, ev.model]);
     for (const period of periods) {
-      if (age >= period.days) continue;
+      if (period.days > 0 && age >= period.days) continue;
+      if (period.firstAt === null || ev.ts < period.firstAt) period.firstAt = ev.ts;
       addEvent(period, ev);
-      const bucket = period.series[period.days === 1 ? time.getHours() : period.days - 1 - age];
-      bucket.input += ev.input;
-      bucket.output += ev.output;
-      bucket.cacheRead += ev.cacheRead;
-      bucket.calls += ev.calls;
+      const bucketIdx = period.days === 1
+        ? time.getHours()
+        : (period.days === 0 ? (mAge >= 0 && mAge < 12 ? 11 - mAge : -1) : period.days - 1 - age);
+      const bucket = bucketIdx >= 0 ? period.series[bucketIdx] : null;
+      if (bucket) {
+        bucket.input += ev.input;
+        bucket.output += ev.output;
+        bucket.cacheRead += ev.cacheRead;
+        bucket.calls += ev.calls;
+      }
 
       let group = period.models.get(id);
       if (!group) {
@@ -265,7 +278,7 @@ async function scanCodex(roots = defaultCodexRoots(), now = Date.now(), fileCach
   if (existingRoots.length === 0) {
     return { ok: false, reason: 'missing', periods: [] };
   }
-  const cutoff = now - MAX_SCAN_AGE_MS;
+  const cutoff = 0;
   const files = collectJsonlFiles(existingRoots, cutoff);
   const activeKeys = new Set();
   const allEvents = [];
@@ -541,7 +554,7 @@ function scanAntigravity(roots = defaultAntigravityRoots(), now = Date.now(), fi
     return { ok: false, reason: 'missing', periods: [] };
   }
 
-  const cutoff = now - MAX_SCAN_AGE_MS;
+  const cutoff = 0;
   const dbFiles = [];
   const seenNames = new Set();
 
@@ -738,7 +751,7 @@ async function scanClaude(roots = defaultClaudeRoots(), now = Date.now(), fileCa
     return { ok: false, reason: 'missing', readAt: now, periods: [] };
   }
 
-  const cutoff = now - MAX_SCAN_AGE_MS;
+  const cutoff = 0;
   const files = collectJsonlFiles(existingRoots, cutoff, 5);
   const activeKeys = new Set();
   const deduped = new Map();
@@ -867,7 +880,7 @@ function scanGeminiCli(roots = defaultGeminiCliRoots(), now = Date.now(), fileCa
     return { ok: false, reason: 'missing', readAt: now, periods: [] };
   }
 
-  const cutoff = now - MAX_SCAN_AGE_MS;
+  const cutoff = 0;
   const files = collectFilesByExt(
     existingRoots,
     ['.json', '.jsonl'],
@@ -990,7 +1003,7 @@ function scanOpenCode(roots = defaultOpenCodeRoots(), now = Date.now(), fileCach
   let DatabaseSync = null;
   try { ({ DatabaseSync } = require('node:sqlite')); } catch { DatabaseSync = null; }
 
-  const cutoff = now - MAX_SCAN_AGE_MS;
+  const cutoff = 0;
   const activeKeys = new Set();
   const deduped = new Map();
   const anonymous = [];
@@ -1167,7 +1180,7 @@ function detectLocalSources(customRoots = {}) {
 
 // ─── Worker Dispatch & Stat-Stamp Caching ────────────────────────────────────
 function computeStamp(source, roots) {
-  const cutoff = Date.now() - MAX_SCAN_AGE_MS;
+  const cutoff = 0;
   const parts = [source, localDay(new Date())];
   if (source === 'codex' || source === 'claude') {
     const files = collectJsonlFiles(roots, cutoff, 5);

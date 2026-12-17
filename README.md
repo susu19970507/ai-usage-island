@@ -37,7 +37,7 @@ npm start
 
 ## Token 用量
 
-展开灵动岛，点击左上角的 **Token**。顶部支持在 **Magpie 网关**、**Codex 本机**（`~/.codex/sessions`）和 **Antigravity 本机**（`~/.gemini/antigravity/conversations/*.db`）三个独立来源间切换，互不重复累加；同时支持按「今天」「7 天」「30 天」切换趋势指标（用量 / 缓存 / 次数）、悬停查看分时段明细、按服务商或「有额度」筛选、搜索排序，以及联动展示各模型对应的实时额度与重置倒计时。点击「概览」返回。
+展开灵动岛，点击左上角的 **Token**。顶部支持在 **全部汇总**、**Magpie 网关**、**Codex 本机**（`~/.codex/sessions`）、**Antigravity 本机**（`~/.gemini/antigravity/conversations/*.db`）以及自动检测的 CLI / **Gemini 趋势** 间切换；同时支持按「今天」「7 天」「30 天」「全部」（本机全量历史累计）切换趋势指标（用量 / 缓存 / 次数）、悬停查看分时段明细、按服务商或「有额度」筛选、搜索排序，以及联动展示各模型对应的实时额度与重置倒计时。点击「概览」返回。
 
 <p align="center">
   <img src="./docs/screenshots/tokens.png" width="434" alt="模拟的 Token 用量页，支持多来源切换、实时活跃模型与速率、按小时趋势、缓存命中率与实时倒计时额度">

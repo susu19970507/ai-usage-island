@@ -357,4 +357,31 @@ describe('Local Codex & Antigravity token scanners', () => {
       opencode: false,
     });
   });
+
+  it('includes records older than 30 days in All-Time (days=0) while keeping 30d window bounded', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'island-codex-alltime-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const now = new Date(2026, 11, 18, 12, 0, 0).getTime();
+    const oldTs = new Date(2026, 9, 10, 12, 0, 0).toISOString(); // 69 days earlier (Oct 2026)
+    const todayTs = new Date(2026, 11, 18, 10, 0, 0).toISOString();
+
+    const rows = [
+      JSON.stringify({ timestamp: oldTs, type: 'turn_context', payload: { model: 'gpt-6.2-sol' } }),
+      JSON.stringify({ timestamp: oldTs, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5000, cached_input_tokens: 1000, output_tokens: 400 } } } }),
+      JSON.stringify({ timestamp: todayTs, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 100 } } } }),
+    ];
+    fs.writeFileSync(path.join(dir, 'hist.jsonl'), rows.join('\n') + '\n', 'utf8');
+
+    const res = await scanCodex([dir], now);
+    const p30 = res.periods.find((p) => p.days === 30);
+    const pAll = res.periods.find((p) => p.days === 0);
+    assert.equal(p30.calls, 1);
+    assert.equal(p30.input, 800);
+    assert.equal(pAll.calls, 2);
+    assert.equal(pAll.input, 4800);
+    assert.equal(pAll.output, 500);
+    assert.equal(pAll.series.length, 12);
+    assert.equal(pAll.series[9].calls, 1); // Oct is 2 months before Dec (11 - 2 = 9)
+    assert.equal(pAll.series[11].calls, 1); // Dec is bucket 11
+  });
 });

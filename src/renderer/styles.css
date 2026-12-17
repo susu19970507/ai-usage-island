@@ -302,7 +302,7 @@ svg, .dot { flex: none; }
 #enabled-count { padding: 0 4px; font-size: 10px; line-height: 16px; }
 .token-mode .actions > :not(#btn-refresh, #btn-pin) { display: none; }
 #token-range { border: 1px solid var(--line); gap: 0; background: var(--surface); }
-#token-range button { padding: 3px 10px; }
+#token-range button { padding: 3px 7px; font-size: 11px; }
 #token-range [aria-pressed="true"] { background: var(--raised); color: var(--ink); font-weight: 600; }
 #token-view {
   min-height: 0; padding: 1px 11px; overflow: hidden auto; scrollbar-width: thin;
