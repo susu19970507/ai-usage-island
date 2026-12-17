@@ -21,10 +21,17 @@
       <!-- Expanded Dynamic Island card -->
       <div class="view-expanded">
         <header class="island-header">
-          <div class="brand">
-            <span class="status-orb" id="status-orb" data-icon="pulse"></span>
-            <span class="brand-title">用量概览</span>
-            <span id="enabled-count"></span>
+          <nav class="brand" aria-label="用量视图">
+            <button id="btn-overview" aria-pressed="true" aria-controls="cards" title="用量概览">
+              <span class="status-orb" id="status-orb" data-icon="pulse"></span>
+              概览<span id="enabled-count"></span>
+            </button>
+            <button id="btn-tokens" aria-pressed="false" aria-controls="token-view" title="Magpie 模型用量与额度">Token</button>
+          </nav>
+          <div id="token-range" class="seg-group" role="group" aria-label="Token 统计周期" hidden>
+            <button class="seg-btn" data-days="1" aria-pressed="true">今天</button>
+            <button class="seg-btn" data-days="7" aria-pressed="false">7 天</button>
+            <button class="seg-btn" data-days="30" aria-pressed="false">30 天</button>
           </div>
           <div class="actions">
             <button class="icon-btn" id="btn-mode-pct" title="切换已用与剩余">已用</button>
@@ -85,7 +92,12 @@
 
         <main class="cards" id="cards"></main>
 
-        <footer class="island-footer">
+        <section id="token-view" aria-label="Magpie 模型用量与额度" hidden></section>
+        <footer id="token-footer" class="island-footer" hidden>
+          <span>Magpie · 本机网关</span>
+          <span id="token-status" role="status"></span>
+        </footer>
+        <footer class="island-footer" id="overview-footer">
           <span id="footer-updated">等待同步…</span>
           <span class="footer-right">
             <span class="drag-tip">拖动卡片排序</span>
@@ -97,6 +109,7 @@
   </div>
   <script src="./icons.js"></script>
   <script src="./countdown.js"></script>
+  <script src="./tokens.js"></script>
   <script src="./renderer.js"></script>
 </body>
 </html>

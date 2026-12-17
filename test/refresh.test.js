@@ -219,6 +219,7 @@ describe('StatusLine and live countdowns', () => {
     });
     ctx.window.IslandCountdown = vm.runInContext(
       fs.readFileSync(require.resolve('../src/renderer/countdown'), 'utf8') + '\nIslandCountdown', ctx);
+    vm.runInContext(fs.readFileSync(require.resolve('../src/renderer/tokens'), 'utf8'), ctx);
     vm.runInContext(fs.readFileSync(require.resolve('../src/renderer/renderer'), 'utf8'), ctx);
     const card = vm.runInContext(`
       state.providers = [{ id: 'one', name: 'Demo', enabled: true, snapshot: { ok: true, windows } }];

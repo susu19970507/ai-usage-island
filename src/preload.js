@@ -3,6 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('islandAPI', {
   getInitialState: () => ipcRenderer.invoke('island:get-state'),
+  getMagpieUsage: () => ipcRenderer.invoke('island:magpie-usage'),
   refreshAll: () => ipcRenderer.invoke('island:refresh-all'),
   refreshProvider: (accountId) => ipcRenderer.invoke('island:refresh-provider', accountId),
   updateConfig: (patch) => ipcRenderer.invoke('island:update-config', patch),

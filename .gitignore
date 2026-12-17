@@ -4,3 +4,4 @@ node_modules/
 Thumbs.db
 dist/
 out/
+/magpie.local.json

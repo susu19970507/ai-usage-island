@@ -507,7 +507,7 @@ function renderAll() {
   document.getElementById('enabled-count').textContent = state.providers.filter(p => p.enabled).length;
   btnSettings.title = state.storageWarning || '快捷设置';
   btnSettings.classList.toggle('stale', Boolean(state.storageWarning));
-  btnRefresh.classList.toggle('spinning', anyLoading);
+  btnRefresh.classList.toggle('spinning', tokenView.active() ? tokenView.busy() : anyLoading);
   btnAutohide.classList.toggle('active', Boolean(state.config.autoHide));
   btnPin.classList.toggle('active', Boolean(state.config.pinned));
   btnPin.setAttribute('aria-pressed', String(Boolean(state.config.pinned)));
@@ -539,7 +539,14 @@ compactBarEl.addEventListener('click', () => window.islandAPI.requestState('expa
 btnAddAccount.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'add' }));
 btnLayoutStudio.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'layout' }));
 btnManageAccounts.addEventListener('click', () => window.islandAPI.openAccountCenter({ tab: 'accounts' }));
-btnRefresh.addEventListener('click', () => window.islandAPI.refreshAll());
+const tokenView = window.IslandTokens.create({
+  escapeHtml, glyph, reportIslandRect,
+  closeSettings() { settingsOpen = false; renderSettings(); },
+});
+btnRefresh.addEventListener('click', () => {
+  if (tokenView.active()) tokenView.refresh();
+  else window.islandAPI.refreshAll();
+});
 
 btnModePct.addEventListener('click', () => {
   const next = state.config.displayPercentMode === 'remaining' ? 'used' : 'remaining';
@@ -691,6 +698,7 @@ window.islandAPI.onUsageUpdate((payload) => {
 
 window.islandAPI.onModeChange(({ mode }) => {
   state.mode = mode;
+  tokenView.setVisible(mode === 'expanded');
   if (mode !== 'expanded') settingsOpen = false;
   islandEl.classList.remove('state-hidden', 'state-compact', 'state-expanded');
   islandEl.classList.add('state-' + mode);
@@ -710,5 +718,6 @@ window.islandAPI.onAlert((alert) => {
 
 window.islandAPI.getInitialState().then((initial) => {
   state = { ...state, ...initial };
+  tokenView.setVisible(state.mode === 'expanded');
   renderAll();
 });
