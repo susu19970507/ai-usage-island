@@ -325,20 +325,28 @@ describe('Local Codex & Antigravity token scanners', () => {
     assert.equal(today.models.length, 2);
   });
 
-  it('detects only local CLI sources that have log files present on disk', (t) => {
+  it('detects only local CLI sources that have recent log files present on disk', (t) => {
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'island-detect-empty-'));
     const hasClaude = fs.mkdtempSync(path.join(os.tmpdir(), 'island-detect-claude-'));
+    const staleGemini = fs.mkdtempSync(path.join(os.tmpdir(), 'island-detect-stale-'));
     t.after(() => {
       fs.rmSync(empty, { recursive: true, force: true });
       fs.rmSync(hasClaude, { recursive: true, force: true });
+      fs.rmSync(staleGemini, { recursive: true, force: true });
     });
     fs.writeFileSync(path.join(hasClaude, 'a.jsonl'), '{}\n');
+    const oldChats = path.join(staleGemini, 'proj', 'chats');
+    fs.mkdirSync(oldChats, { recursive: true });
+    const oldFile = path.join(oldChats, 'session-old.json');
+    fs.writeFileSync(oldFile, '{}');
+    const oldDate = new Date(Date.now() - 45 * 86400 * 1000);
+    fs.utimesSync(oldFile, oldDate, oldDate);
 
     const found = detectLocalSources({
       codex: [empty],
       antigravity: [empty],
       claude: [hasClaude],
-      gemini: [empty],
+      gemini: [staleGemini],
       opencode: [empty],
     });
     assert.deepEqual(found, {

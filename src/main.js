@@ -770,7 +770,11 @@ function setupIpc() {
   ipcMain.handle('island:magpie-usage', () => getMagpieUsage());
   ipcMain.handle('island:magpie-live', () => magpieLive.getSnapshot());
   ipcMain.handle('island:local-sources', () => detectLocalSources());
-  ipcMain.handle('island:quota-trend', (_e, providerId) => quotaHistory.getProviderTrend(String(providerId || 'gemini')));
+  ipcMain.handle('island:quota-trend', (_e, providerId) => {
+    const pid = String(providerId || 'gemini');
+    const activeIds = accounts.filter((a) => a.enabled && a.providerId === pid).map((a) => a.id);
+    return quotaHistory.getProviderTrend(pid, Date.now(), activeIds);
+  });
   ipcMain.handle('island:local-tokens', (_e, source) => {
     const reader = localTokenReaders[source];
     if (reader) return reader();

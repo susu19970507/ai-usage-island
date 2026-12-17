@@ -257,24 +257,29 @@ function createQuotaHistoryStore(filePath = DEFAULT_HISTORY_FILE) {
     return recorded;
   }
 
-  function getProviderTrend(providerId, now = Date.now()) {
-    const matched = Object.entries(state.accounts)
+  function getProviderTrend(providerId, now = Date.now(), activeAccountIds = null) {
+    const activeSet = Array.isArray(activeAccountIds) ? new Set(activeAccountIds) : null;
+    const allMatched = Object.entries(state.accounts)
       .filter(([, entry]) => entry && entry.providerId === providerId && Array.isArray(entry.points) && entry.points.length > 0)
       .map(([id, entry]) => {
         pruneAccount(entry, now);
         const summary = summarizeAccountPoints(entry.points, now);
         return {
           accountId: id,
+          active: activeSet ? activeSet.has(id) : true,
           name: entry.name || providerId,
           ...summary,
         };
       });
 
+    const activeMatched = activeSet ? allMatched.filter((a) => a.active) : allMatched;
+    const matched = activeMatched.length ? activeMatched : allMatched;
+
     if (!matched.length) {
       return { ok: true, providerId, readAt: now, sampleCount: 0, firstAt: null, lastAt: null, accounts: [], periods: [] };
     }
 
-    // Use primary account's period timeline directly (or first matching account with most samples).
+    // Prefer the enabled account with the most samples.
     matched.sort((a, b) => b.sampleCount - a.sampleCount);
     const primary = matched[0];
     return {

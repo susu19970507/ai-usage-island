@@ -85,4 +85,41 @@ describe('Passive local quota history recorder', () => {
     assert.equal(w5h.totalBurned, 18);
     assert.equal(w5h.latestUsed, 30);
   });
+
+  it('prefers currently enabled accounts over deleted or disabled historical accounts', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'island-qhist-active-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'quota-history.json');
+    const store = createQuotaHistoryStore(file);
+    t.after(() => store.stop());
+
+    const t0 = new Date(2026, 11, 17, 10, 0, 0).getTime();
+    const r5h = new Date(t0 + 3 * 3600_000).toISOString();
+    // Old account recorded 3 samples (more history)
+    for (let i = 0; i < 3; i++) {
+      store.recordPayload({
+        providers: [{
+          id: 'acc-old',
+          providerId: 'gemini',
+          name: 'Old Gemini',
+          enabled: true,
+          snapshot: { ok: true, updatedAt: new Date(t0 + i * 60_000).toISOString(), windows: [{ id: 'gemini-5h', title: '5 小时', usedPercent: 10 + i * 10, resetsAt: r5h }] },
+        }],
+      }, t0 + i * 60_000);
+    }
+    // New active account has 1 sample (usedPercent=42)
+    store.recordPayload({
+      providers: [{
+        id: 'acc-new',
+        providerId: 'gemini',
+        name: 'New Gemini',
+        enabled: true,
+        snapshot: { ok: true, updatedAt: new Date(t0 + 240_000).toISOString(), windows: [{ id: 'gemini-5h', title: '5 小时', usedPercent: 42, resetsAt: r5h }] },
+      }],
+    }, t0 + 240_000);
+
+    const trend = store.getProviderTrend('gemini', t0 + 300_000, ['acc-new']);
+    assert.equal(trend.sampleCount, 1);
+    assert.equal(trend.periods[0].windows[0].latestUsed, 42);
+  });
 });

@@ -131,7 +131,7 @@ function collectJsonlFiles(roots, cutoffMs, maxDepth = 5) {
         try {
           const stat = fs.statSync(full);
           if (stat.mtimeMs < cutoffMs || stat.size === 0) continue;
-          const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+          const key = stat.ino > 0 ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : `${path.resolve(full).toLowerCase()}:${stat.size}:${stat.mtimeMs}`;
           if (seen.has(key)) continue;
           seen.add(key);
           files.push({ full, size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino });
@@ -633,7 +633,7 @@ function collectFilesByExt(roots, exts, cutoffMs, maxDepth = 5, pathFilter = nul
         try {
           const stat = fs.statSync(full);
           if (stat.mtimeMs < cutoffMs || stat.size === 0 || stat.size > MAX_BLOB_BYTES) continue;
-          const key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+          const key = stat.ino > 0 ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : `${path.resolve(full).toLowerCase()}:${stat.size}:${stat.mtimeMs}`;
           if (seen.has(key)) continue;
           seen.add(key);
           files.push({ full, size: stat.size, mtimeMs: stat.mtimeMs, ino: stat.ino });
@@ -961,8 +961,10 @@ function parseOpenCodeDb(DatabaseSync, dbPath, cutoffMs) {
     const cols = new Set(db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
     if (!cols.has('data')) return { events: [], skipped: 0 };
     const idCol = cols.has('id') ? 'id' : 'NULL AS id';
-    const timeCol = cols.has('time_created') ? 'time_created' : (cols.has('created_at') ? 'created_at' : 'NULL AS time_created');
-    const rows = db.prepare(`SELECT ${idCol}, ${timeCol}, data FROM ${tableName} LIMIT ?`).all(MAX_DB_ROWS * 5);
+    const rawTimeCol = cols.has('time_created') ? 'time_created' : (cols.has('created_at') ? 'created_at' : null);
+    const timeCol = rawTimeCol || 'NULL AS time_created';
+    const orderSql = rawTimeCol ? ` ORDER BY ${rawTimeCol} DESC` : '';
+    const rows = db.prepare(`SELECT ${idCol}, ${timeCol}, data FROM ${tableName}${orderSql} LIMIT ?`).all(MAX_DB_ROWS * 5);
 
     const events = [];
     let skipped = 0;
@@ -1079,27 +1081,73 @@ function defaultRootsFor(source) {
   return [];
 }
 
-function hasAnySourceData(source, roots = defaultRootsFor(source)) {
+function hasAnyMatchingFile(roots, exts, cutoffMs, maxDepth = 5, pathFilter = null) {
+  let found = false;
+  function walk(dir, depth) {
+    if (found || depth > maxDepth) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (found) return;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        const lower = entry.name.toLowerCase();
+        if (!exts.some((ext) => lower.endsWith(ext))) continue;
+        if (pathFilter && !pathFilter(full, lower)) continue;
+        try {
+          const stat = fs.statSync(full);
+          if (stat.mtimeMs >= cutoffMs && stat.size > 0 && stat.size <= MAX_BLOB_BYTES) {
+            found = true;
+            return;
+          }
+        } catch { /* ignore */ }
+      }
+    }
+  }
+  for (const root of roots) {
+    if (root && !found) walk(root, 0);
+  }
+  return found;
+}
+
+function hasAnySourceData(source, roots = defaultRootsFor(source), now = Date.now()) {
   const existing = roots.filter((r) => r && fs.existsSync(r));
   if (!existing.length) return false;
+  const cutoff = now - MAX_SCAN_AGE_MS;
   if (source === 'opencode') {
     for (const r of existing) {
-      if (fs.existsSync(path.join(r, 'opencode.db'))) return true;
+      const dbPath = path.join(r, 'opencode.db');
+      try {
+        if (fs.existsSync(dbPath)) {
+          const st = fs.statSync(dbPath);
+          const wal = fs.existsSync(dbPath + '-wal') ? fs.statSync(dbPath + '-wal') : null;
+          if (Math.max(st.mtimeMs, wal?.mtimeMs || 0) >= cutoff) return true;
+        }
+      } catch { /* ignore */ }
       const msgDir = path.join(r, 'storage', 'message');
-      if (fs.existsSync(msgDir) && collectFilesByExt([msgDir], ['.json'], 0, 4).length > 0) return true;
+      if (fs.existsSync(msgDir) && hasAnyMatchingFile([msgDir], ['.json'], cutoff, 4)) return true;
     }
     return false;
   }
   if (source === 'claude' || source === 'codex') {
-    return collectJsonlFiles(existing, 0, 5).length > 0;
+    return hasAnyMatchingFile(existing, ['.jsonl'], cutoff, 5);
   }
   if (source === 'gemini') {
-    return collectFilesByExt(existing, ['.json', '.jsonl'], 0, 4, (full) => /(?:^|[\\/])chats[\\/]/i.test(full)).length > 0;
+    return hasAnyMatchingFile(existing, ['.json', '.jsonl'], cutoff, 4, (full) => /(?:^|[\\/])chats[\\/]/i.test(full));
   }
   if (source === 'antigravity') {
     for (const r of existing) {
       try {
-        if (fs.readdirSync(r).some((n) => n.toLowerCase().endsWith('.db') && n.toLowerCase() !== 'conversation_summaries.db')) return true;
+        for (const n of fs.readdirSync(r)) {
+          const lower = n.toLowerCase();
+          if (!lower.endsWith('.db') || lower === 'conversation_summaries.db') continue;
+          const full = path.join(r, n);
+          const st = fs.statSync(full);
+          const wal = fs.existsSync(full + '-wal') ? fs.statSync(full + '-wal') : null;
+          if (Math.max(st.mtimeMs, wal?.mtimeMs || 0) >= cutoff) return true;
+        }
       } catch { /* ignore */ }
     }
     return false;

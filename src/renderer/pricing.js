@@ -210,7 +210,7 @@
     const isCny = currency === 'CNY';
     const val = isCny ? usd * CNY_PER_USD : usd;
     const sym = isCny ? '¥' : '$';
-    if (val === 0) return sym + '0.00';
+    if (val <= 0) return sym + '0.00';
     if (val < 0.005) return '<' + sym + '0.01';
     if (val < 10) return sym + val.toFixed(2);
     if (val < 100) return sym + val.toFixed(2);

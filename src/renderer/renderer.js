@@ -129,7 +129,7 @@ function tickLiveCountdowns() {
     if (!info) return;
 
     const isCompact = el.dataset.countdownStyle === 'compact';
-    if (isCompact && info.expired) advanceClock = true;
+    if (isCompact && info.expired && (!el.closest || Boolean(el.closest('#compact-bar')))) advanceClock = true;
     const textEl = el.querySelector('.cd-text') || el;
     const nextText = isCompact ? info.shortText : info.text;
     if (textEl.textContent !== nextText) textEl.textContent = nextText;

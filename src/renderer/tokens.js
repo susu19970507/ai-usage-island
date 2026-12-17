@@ -106,7 +106,7 @@ window.IslandTokens = (() => {
     const accounts = m.accounts.filter(a => a.quota);
     if (!accounts.length) return { text: '未报告额度', tone: 'muted', sortVal: -1 };
 
-    const fresh = accounts.filter(a => a.quota.at && now - a.quota.at <= 3600000 && a.quota.at <= now);
+    const fresh = accounts.filter(a => a.quota.at && now - a.quota.at <= 3600000 && a.quota.at <= now + 60000);
     if (m.accounts.length > 1 && accounts.length > 1) {
       let minLeft = Infinity;
       for (const a of fresh) {
@@ -123,10 +123,14 @@ window.IslandTokens = (() => {
 
     const first = accounts[0].quota;
     const win = first.windows.find(w => w.scope) || first.windows[0];
-    if (!first.at || now - first.at > 3600000 || first.at > now) {
+    if (!first.at || now - first.at > 3600000 || first.at > now + 60000) {
       return { text: '历史额度', tone: 'warn', sortVal: -0.5 };
     }
-    if (!win) return { text: '余额 ' + first.balance, tone: 'balance', sortVal: 101 };
+    if (!win) {
+      return first.balance
+        ? { text: '余额 ' + first.balance, tone: 'balance', sortVal: 101 }
+        : { text: '未报告额度', tone: 'muted', sortVal: -1 };
+    }
     if (win.resetsAt && win.resetsAt <= now) return { text: '额度待更新', tone: 'ok', sortVal: 100 };
 
     const left = windowLeftPercent(win);
@@ -392,7 +396,9 @@ window.IslandTokens = (() => {
         patchLiveStrip(Date.now());
         if (visible && nextAt > prevAt && prevAt > 0) {
           clearTimeout(liveRefreshTimer);
-          liveRefreshTimer = setTimeout(() => { refresh(); }, 2200);
+          liveRefreshTimer = setTimeout(() => {
+            if (visible && active() && source === 'magpie') refresh('magpie');
+          }, 2200);
         }
       }
     }
@@ -563,7 +569,7 @@ window.IslandTokens = (() => {
       const q = a.quota;
       if (!q) return `<div class="tk-missing">${multiple ? fmt(volume(a)) + ' Tokens · ' : ''}暂无匹配的额度快照</div>`;
       const stamp = q.at ? time.format(q.at) : '时间未知';
-      const stale = !q.at || now - q.at > 3600000 || q.at > now;
+      const stale = !q.at || now - q.at > 3600000 || q.at > now + 60000;
       const title = q.label || ('账号 ' + q.slot);
       return `<div class="tk-account">
         <div><b>${esc(title)}${multiple ? ' · ' + fmt(volume(a)) + ' Tokens' : ''}</b>
@@ -1038,6 +1044,7 @@ window.IslandTokens = (() => {
 
     function schedule() {
       clearInterval(interval);
+      clearTimeout(liveRefreshTimer);
       if (visible && active()) {
         refresh();
         interval = setInterval(refresh, 60000);
@@ -1214,10 +1221,15 @@ window.IslandTokens = (() => {
       }
       reportIslandRect();
     }, true);
+    let lastVisibleSourcesKey = '';
+
     function onProvidersUpdate() {
       if (!active()) return;
+      const nextKey = JSON.stringify(visibleSources().map((s) => s.id));
+      const tabsChanged = lastVisibleSourcesKey !== '' && nextKey !== lastVisibleSourcesKey;
+      lastVisibleSourcesKey = nextKey;
       if (sourceMeta().isTrend) refresh();
-      else render(false);
+      else if (source !== 'magpie' || tabsChanged) render(false);
     }
 
     return { active, refresh, setLive, tickLive, onProvidersUpdate, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
