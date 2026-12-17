@@ -208,7 +208,12 @@ window.IslandTokens = (() => {
     let days = 1;
     let chartMetric = 'tokens'; // 'tokens' | 'cache' | 'calls'
     let providerFilter = 'all'; // 'all' | '__quota__' | <provider slug>
-    let sortBy = 'tokens';      // 'tokens' | 'calls' | 'cache' | 'quota'
+    let sortBy = 'tokens';      // 'tokens' | 'cost' | 'calls' | 'cache' | 'quota'
+    let currency = 'USD';       // 'USD' | 'CNY'
+    try {
+      const saved = window.localStorage?.getItem('ai-usage-island.currency');
+      if (saved === 'USD' || saved === 'CNY') currency = saved;
+    } catch { /* ignore storage errors */ }
     let searchQuery = '';
     const cacheBySource = Object.create(null);
     let data;
@@ -219,6 +224,25 @@ window.IslandTokens = (() => {
     let loading = false;
     let reqSeq = 0;
     let interval;
+
+    const pricing = window.IslandPricing || null;
+    const pricingOpts = () => ({ separateReasoning: source === 'antigravity' });
+    const fmtCost = (usd) => (pricing ? pricing.formatCost(usd, currency) : '');
+
+    function costBreakdownTip(est, { rates = null, partial = false, pricedCount = 0, totalCount = 0 } = {}) {
+      if (!est || !pricing) return '';
+      const lines = ['按官方 API 标准单价预估（仅供参考，非订阅实际扣费）'];
+      if (rates) lines.push(pricing.formatRateCard(rates));
+      const parts = [];
+      if (est.inputUsd > 0) parts.push('输入 ' + fmtCost(est.inputUsd));
+      if (est.outputUsd > 0) parts.push((source === 'antigravity' ? '输出含推理 ' : '输出 ') + fmtCost(est.outputUsd));
+      if (est.cacheReadUsd > 0) parts.push('缓存读 ' + fmtCost(est.cacheReadUsd));
+      if (est.cacheWriteUsd > 0) parts.push('缓存写 ' + fmtCost(est.cacheWriteUsd));
+      if (parts.length) lines.push(parts.join(' · '));
+      if (est.cacheSavedUsd >= 0.01) lines.push('缓存命中预计节省 ' + fmtCost(est.cacheSavedUsd));
+      if (partial) lines.push(`已匹配 ${pricedCount} / ${totalCount} 个模型（未公开定价模型未计入）`);
+      return lines.join('\n');
+    }
 
     function sourceMeta(id = source) {
       return SOURCES.find((s) => s.id === id) || SOURCES[0];
@@ -245,8 +269,10 @@ window.IslandTokens = (() => {
       const pInfo = providerInfo(latest.provider);
       const spd = latest.tokPerSec ?? rolling?.tokPerSec ?? null;
       const rollSpd = rolling?.calls > 1 && rolling?.tokPerSec ? rolling.tokPerSec : null;
+      const latestEst = pricing ? pricing.estimateModelCost(latest, pricingOpts()) : null;
       const subParts = [];
       if (latest.output > 0) subParts.push('本轮输出 +' + fmt(latest.output));
+      if (latestEst && latestEst.totalUsd > 0) subParts.push('约 ' + fmtCost(latestEst.totalUsd));
       if (latest.ttftMs) subParts.push('首字 ' + formatLatency(latest.ttftMs));
       if (rollSpd != null) subParts.push(`近1分 ${rolling.calls}次 · 均 ${rollSpd} t/s`);
       else if (rolling?.calls > 1) subParts.push(`近1分 ${rolling.calls} 次`);
@@ -257,6 +283,7 @@ window.IslandTokens = (() => {
         spd != null ? `本轮速率 ${spd} tok/s` : '',
         rollSpd != null ? `近1分均速 ${rollSpd} tok/s` : '',
         latest.ttftMs ? `首字延迟 ${formatLatency(latest.ttftMs)}` : '',
+        latestEst?.rates ? pricing.formatRateCard(latestEst.rates) : '',
       ].filter(Boolean).join(' · ');
       const dotStyle = pInfo.color ? ` style="background:${pInfo.color}"` : '';
       return `<div class="tk-live-strip ${isLive ? 'is-active' : ''}" id="tk-live-strip" data-live-at="${latest.at}" title="${esc(tip)}">
@@ -408,7 +435,7 @@ window.IslandTokens = (() => {
         <div class="tk-axis" aria-hidden="true">${axis.join('')}</div>`;
     }
 
-    function summary(p) {
+    function summary(p, costEst) {
       const total = volume(p);
       const hit = cacheHitRate(p);
       const avgPerCall = p.calls > 0 ? total / p.calls : 0;
@@ -426,6 +453,27 @@ window.IslandTokens = (() => {
         legendItems.push(`<span class="lg-cache" title="缓存写入 ${exact.format(p.cacheWrite)}">缓存写 <b>${fmt(p.cacheWrite)}</b></span>`);
       }
 
+      let costRowHtml = '';
+      if (costEst && costEst.pricedCount > 0 && costEst.totalUsd != null) {
+        const costTip = costBreakdownTip(costEst, {
+          partial: costEst.partial,
+          pricedCount: costEst.pricedCount,
+          totalCount: costEst.totalCount,
+        }) + '\n点击切换 USD / CNY 显示';
+        const noteParts = [];
+        if (costEst.cacheSavedUsd >= 0.01) noteParts.push('缓存省 ' + fmtCost(costEst.cacheSavedUsd));
+        if (costEst.partial) noteParts.push(`已估 ${costEst.pricedCount}/${costEst.totalCount} 模型`);
+        if (!noteParts.length) noteParts.push('官方 API 标准价 · 参考');
+        costRowHtml = `<div class="tk-cost-row">
+          <button type="button" class="tk-cost-pill" id="tk-cost-toggle" title="${esc(costTip)}">
+            <span class="tk-cost-label">API 预估</span>
+            <b>≈ ${esc(fmtCost(costEst.totalUsd))}${costEst.partial ? '+' : ''}</b>
+            <span class="tk-cost-cur">${currency === 'USD' ? 'USD⇄¥' : 'CNY⇄$'}</span>
+          </button>
+          <span class="tk-cost-note" title="${esc(costTip)}">${esc(noteParts.join(' · '))}</span>
+        </div>`;
+      }
+
       return `<div class="tk-hero">
         <div class="tk-top">
           <div class="tk-total-group">
@@ -440,6 +488,7 @@ window.IslandTokens = (() => {
         </div>
         ${chart(p)}
         <div class="tk-legend">${legendItems.join('')}</div>
+        ${costRowHtml}
       </div>`;
     }
 
@@ -482,7 +531,7 @@ window.IslandTokens = (() => {
       </div>`;
     }
 
-    function modelRow(m, total, open, now) {
+    function modelRow(m, total, open, now, modelEst = null) {
       const vol = volume(m);
       const share = total ? (vol * 100) / total : 0;
       const inRatio = vol > 0 ? (m.input * 100) / vol : 100;
@@ -492,12 +541,16 @@ window.IslandTokens = (() => {
       const hit = cacheHitRate(m);
       const avgCall = m.calls > 0 ? vol / m.calls : 0;
       const key = esc(JSON.stringify([m.provider, m.model]));
+      const costTip = modelEst ? costBreakdownTip(modelEst, { rates: modelEst.rates }) : '';
 
       const stats = [
         `<div class="tk-stat"><span>输入</span><b title="${exact.format(m.input)}">${fmt(m.input)}</b></div>`,
         `<div class="tk-stat"><span>输出</span><b title="${exact.format(m.output)}">${fmt(m.output)}</b></div>`,
         `<div class="tk-stat"><span>缓存读${hit != null ? ' · ' + Math.round(hit) + '%' : ''}</span><b title="读取 ${exact.format(m.cacheRead)}${m.cacheWrite ? ' / 写入 ' + exact.format(m.cacheWrite) : ''}">${fmt(m.cacheRead)}</b></div>`,
       ];
+      if (modelEst) {
+        stats.push(`<div class="tk-stat is-cost" title="${esc(costTip)}"><span>API 预估</span><b>≈ ${esc(fmtCost(modelEst.totalUsd))}</b></div>`);
+      }
       if (m.reasoning > 0) {
         stats.push(`<div class="tk-stat"><span>推理</span><b title="${exact.format(m.reasoning)}">${fmt(m.reasoning)}</b></div>`);
       }
@@ -513,6 +566,10 @@ window.IslandTokens = (() => {
         const perfTip = [m.tokPerSec ? '均速 ' + m.tokPerSec + ' tok/s' : '', m.avgTtftMs ? '平均首字延迟 ' + formatLatency(m.avgTtftMs) : ''].filter(Boolean).join(' · ');
         stats.push(`<div class="tk-stat"><span>${labelText}</span><b title="${esc(perfTip)}">${esc(valText)}</b></div>`);
       }
+
+      const rateNote = modelEst?.rates
+        ? `<div class="tk-rate-note" title="${esc(costTip)}">${esc(pricing.formatRateCard(modelEst.rates))}${modelEst.cacheSavedUsd >= 0.01 ? ' · 缓存省 ' + esc(fmtCost(modelEst.cacheSavedUsd)) : ''}${source === 'antigravity' && m.reasoning > 0 ? ' · 含推理输出' : ''}</div>`
+        : '';
 
       const dotStyle = pInfo.color ? ` style="background:${pInfo.color}"` : '';
       return `<details class="tk-model" data-model="${key}" ${open ? 'open' : ''}>
@@ -531,17 +588,21 @@ window.IslandTokens = (() => {
           </div>
           <div class="tk-meta" title="${esc(pInfo.name)} · ${esc(qInfo.text)}">
             <span class="tk-meta-left">${esc(pInfo.name)} · ${exact.format(m.calls)} 次${hit != null ? ' · 命中 ' + Math.round(hit) + '%' : ''}</span>
-            <span class="tk-qpill tone-${qInfo.tone}">${esc(qInfo.text)}</span>
+            <span class="tk-meta-right">
+              ${modelEst ? `<span class="tk-cost-tag" title="${esc(costTip)}">≈${esc(fmtCost(modelEst.totalUsd))}</span>` : ''}
+              <span class="tk-qpill tone-${qInfo.tone}">${esc(qInfo.text)}</span>
+            </span>
           </div>
         </summary>
         <div class="tk-info">
           <div class="tk-stats">${stats.join('')}</div>
+          ${rateNote}
           ${m.accounts.map(a => accountRow(a, m.accounts.length > 1, now)).join('')}
         </div>
       </details>`;
     }
 
-    function filterAndSort(models, now) {
+    function filterAndSort(models, now, costEst = null) {
       const q = searchQuery.trim().toLowerCase();
       const filtered = models.filter(m => {
         if (providerFilter === '__quota__' && !m.accounts.some(a => a.quota)) return false;
@@ -553,7 +614,13 @@ window.IslandTokens = (() => {
         return true;
       });
       const list = [...filtered];
-      if (sortBy === 'calls') list.sort((a, b) => b.calls - a.calls || volume(b) - volume(a));
+      if (sortBy === 'cost' && costEst?.byModel) {
+        list.sort((a, b) => {
+          const ca = costEst.byModel.get(JSON.stringify([a.provider, a.model]))?.totalUsd ?? -1;
+          const cb = costEst.byModel.get(JSON.stringify([b.provider, b.model]))?.totalUsd ?? -1;
+          return cb - ca || volume(b) - volume(a);
+        });
+      } else if (sortBy === 'calls') list.sort((a, b) => b.calls - a.calls || volume(b) - volume(a));
       else if (sortBy === 'cache') list.sort((a, b) => b.cacheRead - a.cacheRead || volume(b) - volume(a));
       else if (sortBy === 'quota') {
         list.sort((a, b) => {
@@ -568,7 +635,7 @@ window.IslandTokens = (() => {
       return list;
     }
 
-    function buildControlsHtml(p) {
+    function buildControlsHtml(p, costEst = null) {
       const provMap = new Map();
       let withQuota = 0;
       for (const m of p.models) {
@@ -583,6 +650,8 @@ window.IslandTokens = (() => {
         providerFilter = 'all';
       }
       if (providerFilter === '__quota__' && withQuota === 0) providerFilter = 'all';
+      const hasCost = Boolean(costEst && costEst.pricedCount > 0);
+      if (sortBy === 'cost' && !hasCost) sortBy = 'tokens';
 
       let filtersHtml = '';
       if (providers.length > 1 || (withQuota > 0 && withQuota < p.models.length)) {
@@ -613,6 +682,7 @@ window.IslandTokens = (() => {
       const sortHtml = p.models.length > 1
         ? `<div class="tk-sort-group" role="group" aria-label="排序方式">
             <button data-sort="tokens" aria-pressed="${sortBy === 'tokens'}">用量</button>
+            ${hasCost ? `<button data-sort="cost" aria-pressed="${sortBy === 'cost'}">费用</button>` : ''}
             <button data-sort="calls" aria-pressed="${sortBy === 'calls'}">次数</button>
             <button data-sort="cache" aria-pressed="${sortBy === 'cache'}">缓存</button>
             ${withQuota > 0 ? `<button data-sort="quota" aria-pressed="${sortBy === 'quota'}">额度</button>` : ''}
@@ -636,8 +706,9 @@ window.IslandTokens = (() => {
       const toggleEl = byId('tk-toggle-all');
       if (!listEl) return;
       const now = Date.now();
+      const costEst = pricing ? pricing.estimatePeriodCost(p, pricingOpts()) : null;
       const opened = reset ? new Set() : new Set([...listEl.querySelectorAll('details[open]')].map(el => el.dataset.model));
-      const shown = filterAndSort(p.models, now);
+      const shown = filterAndSort(p.models, now, costEst);
       const total = volume(p);
 
       if (countEl) {
@@ -648,12 +719,16 @@ window.IslandTokens = (() => {
       if (shown.length === 0) {
         listEl.innerHTML = '<div class="tk-empty tk-empty-inline">没有匹配的模型，试试切换筛选条件</div>';
       } else {
-        listEl.innerHTML = shown.map(m => modelRow(
-          m,
-          total,
-          reset ? shown.length === 1 : opened.has(JSON.stringify([m.provider, m.model])),
-          now
-        )).join('');
+        listEl.innerHTML = shown.map(m => {
+          const mk = JSON.stringify([m.provider, m.model]);
+          return modelRow(
+            m,
+            total,
+            reset ? shown.length === 1 : opened.has(mk),
+            now,
+            costEst?.byModel?.get(mk) || null
+          );
+        }).join('');
       }
       if (toggleEl) {
         const allOpen = shown.length > 0 && listEl.querySelectorAll('details[open]').length === shown.length;
@@ -689,7 +764,7 @@ window.IslandTokens = (() => {
         panel.innerHTML = sourceTabsHtml() + liveStripHtml() + '<div class="tk-empty">' + message + '</div>';
         status.textContent = data ? '未连接' : '读取中…';
       } else if (p.models.length === 0) {
-        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p) + '<div class="tk-empty">所选时段暂无调用记录</div>';
+        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p, null) + '<div class="tk-empty">所选时段暂无调用记录</div>';
         status.textContent = data.quotaError ? '额度快照读取失败' : data.partial
           ? '部分历史文件读取受限' : data.skipped
             ? '已跳过 ' + data.skipped + ' 条异常记录' : '读取于 ' + time.format(data.readAt);
@@ -698,12 +773,13 @@ window.IslandTokens = (() => {
         const searchFocused = document.activeElement?.id === 'tk-search-input';
         const selStart = searchFocused ? document.activeElement.selectionStart : null;
         const selEnd = searchFocused ? document.activeElement.selectionEnd : null;
+        const costEst = pricing ? pricing.estimatePeriodCost(p, pricingOpts()) : null;
 
-        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p) + buildControlsHtml(p) + '<div class="tk-list" id="tk-list"></div>';
+        panel.innerHTML = sourceTabsHtml() + liveStripHtml() + summary(p, costEst) + buildControlsHtml(p, costEst) + '<div class="tk-list" id="tk-list"></div>';
         // Preserve opened models across full re-renders when not resetting.
         const listEl = byId('tk-list');
         const now = Date.now();
-        const shown = filterAndSort(p.models, now);
+        const shown = filterAndSort(p.models, now, costEst);
         const total = volume(p);
         const countEl = byId('tk-count-label');
         const toggleEl = byId('tk-toggle-all');
@@ -713,12 +789,16 @@ window.IslandTokens = (() => {
             : `已筛选 · ${shown.length} / ${p.models.length} 个模型`;
         }
         listEl.innerHTML = shown.length
-          ? shown.map(m => modelRow(
-              m,
-              total,
-              reset ? shown.length === 1 : opened.has(JSON.stringify([m.provider, m.model])),
-              now
-            )).join('')
+          ? shown.map(m => {
+              const mk = JSON.stringify([m.provider, m.model]);
+              return modelRow(
+                m,
+                total,
+                reset ? shown.length === 1 : opened.has(mk),
+                now,
+                costEst?.byModel?.get(mk) || null
+              );
+            }).join('')
           : '<div class="tk-empty tk-empty-inline">没有匹配的模型，试试切换筛选条件</div>';
         if (toggleEl) {
           const allOpen = shown.length > 0 && listEl.querySelectorAll('details[open]').length === shown.length;
@@ -803,6 +883,13 @@ window.IslandTokens = (() => {
           render(true);
           refresh(source);
         }
+        return;
+      }
+
+      if (e.target.closest('#tk-cost-toggle')) {
+        currency = currency === 'USD' ? 'CNY' : 'USD';
+        try { window.localStorage?.setItem('ai-usage-island.currency', currency); } catch { /* ignore */ }
+        render(false);
         return;
       }
 

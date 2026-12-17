@@ -1,0 +1,234 @@
+'use strict';
+// Official API list-price estimator (USD per 1M tokens, Global Standard rates).
+// Works in both Electron renderer (window.IslandPricing) and Node unit tests.
+// Note: These are API-equivalent cost estimates for reference only, not subscription charges.
+
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.IslandPricing = factory();
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  const CNY_PER_USD = 7.2;
+  const FLASH_3X_STD_CUTOFF_MS = Date.UTC(2027, 0, 1, 0, 0, 0);
+
+  // Each entry: { match: RegExp, label, input, output, cacheRead, cacheWrite? } in USD per 1M tokens.
+  // Ordered most-specific first so flash/mini/pro/version variants never shadow each other.
+  const PRICE_RULES = [
+    // ─── OpenAI / Codex ───
+    { match: /^codex-auto-review$/i, label: 'Codex Auto Review', input: 0, output: 0, cacheRead: 0 },
+    { match: /^gpt-6\.[23]-astra/i, label: 'GPT-6.2/6.3 Astra', input: 8.0, output: 40.0, cacheRead: 0.4, cacheWrite: 10.0 },
+    { match: /^gpt-6(?:\.0)?-astra/i, label: 'GPT-6 Astra', input: 10.0, output: 50.0, cacheRead: 1.0, cacheWrite: 12.5 },
+    { match: /^gpt-6\.[12]-sol/i, label: 'GPT-6.1/6.2 Sol', input: 2.0, output: 10.0, cacheRead: 0.1, cacheWrite: 2.5 },
+    { match: /^gpt-6(?:\.0)?-sol/i, label: 'GPT-6 Sol', input: 2.0, output: 10.0, cacheRead: 0.2, cacheWrite: 2.5 },
+    { match: /^gpt-6\.1-terra/i, label: 'GPT-6.1 Terra', input: 1.0, output: 5.0, cacheRead: 0.05, cacheWrite: 1.25 },
+    { match: /^gpt-6(?:\.0)?-luna/i, label: 'GPT-6 Luna', input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+    { match: /^gpt-5\.6-cyber/i, label: 'GPT-5.6 Cyber', input: 12.5, output: 75.0, cacheRead: 1.25, cacheWrite: 15.625 },
+    { match: /^gpt-5\.5-cyber/i, label: 'GPT-5.5 Cyber', input: 12.5, output: 75.0, cacheRead: 1.25 },
+    { match: /^gpt-5\.6-sol|^gpt-5\.6$/i, label: 'GPT-5.6 Sol', input: 4.0, output: 20.0, cacheRead: 0.4, cacheWrite: 5.0 },
+    { match: /^gpt-5\.6-terra/i, label: 'GPT-5.6 Terra', input: 2.0, output: 12.0, cacheRead: 0.2, cacheWrite: 2.5 },
+    { match: /^gpt-5\.6-luna|^gpt-reserve$/i, label: 'GPT-5.6 Luna', input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 },
+    { match: /^gpt-5\.5-pro/i, label: 'GPT-5.5 Pro', input: 30.0, output: 180.0, cacheRead: 30.0 },
+    { match: /^gpt-5\.5/i, label: 'GPT-5.5', input: 5.0, output: 30.0, cacheRead: 0.5 },
+    { match: /^gpt-5\.4-pro/i, label: 'GPT-5.4 Pro', input: 30.0, output: 180.0, cacheRead: 30.0 },
+    { match: /^gpt-5\.4-mini/i, label: 'GPT-5.4 Mini', input: 0.75, output: 4.5, cacheRead: 0.075 },
+    { match: /^gpt-5\.4-nano/i, label: 'GPT-5.4 Nano', input: 0.2, output: 1.25, cacheRead: 0.02 },
+    { match: /^gpt-5\.4/i, label: 'GPT-5.4', input: 2.5, output: 15.0, cacheRead: 0.25 },
+    { match: /^gpt-5\.3-codex-spark/i, label: 'GPT-5.3 Codex Spark', input: 0, output: 0, cacheRead: 0 },
+    { match: /^gpt-5\.[23]-pro/i, label: 'GPT-5.2 Pro', input: 21.0, output: 168.0, cacheRead: 21.0 },
+    { match: /^gpt-5\.[23]/i, label: 'GPT-5.2/5.3', input: 1.75, output: 14.0, cacheRead: 0.175 },
+    { match: /^gpt-5(?:\.1)?-(?:codex-)?mini/i, label: 'GPT-5 Mini', input: 0.25, output: 2.0, cacheRead: 0.025 },
+    { match: /^gpt-5(?:\.1)?-nano/i, label: 'GPT-5 Nano', input: 0.05, output: 0.4, cacheRead: 0.005 },
+    { match: /^gpt-5(?:\.1)?-pro/i, label: 'GPT-5 Pro', input: 15.0, output: 120.0, cacheRead: 15.0 },
+    { match: /^gpt-5(?:\.1)?(?:-codex)?/i, label: 'GPT-5 / 5.1', input: 1.25, output: 10.0, cacheRead: 0.125 },
+
+    // ─── Google Gemini ───
+    { match: /^gemini-4-carbon/i, label: 'Gemini 4 Carbon', input: 4.0, output: 20.0, cacheRead: 0.2 },
+    { match: /^gemini-4-argon/i, label: 'Gemini 4 Argon', input: 4.0, output: 20.0, cacheRead: 0.2 },
+    { match: /^gemini-4-neon/i, label: 'Gemini 4 Neon', input: 3.0, output: 15.0, cacheRead: 0.15 },
+    { match: /^gemini-4-hydrogen/i, label: 'Gemini 4 Hydrogen', input: 1.5, output: 7.5, cacheRead: 0.075 },
+    {
+      match: /^gemini-3\.[678]-flash/i,
+      label: 'Gemini 3.6–3.8 Flash',
+      resolve(now) {
+        return now >= FLASH_3X_STD_CUTOFF_MS
+          ? { input: 1.5, output: 7.5, cacheRead: 0.15 }
+          : { input: 0.75, output: 3.75, cacheRead: 0.075 };
+      },
+    },
+    { match: /^gemini-3\.1-pro/i, label: 'Gemini 3.1 Pro', input: 2.0, output: 12.0, cacheRead: 0.2 },
+    { match: /^gemini-3(?:\.0)?-flash/i, label: 'Gemini 3 Flash', input: 0.5, output: 3.0, cacheRead: 0.05 },
+    { match: /^gemini-2\.5-pro/i, label: 'Gemini 2.5 Pro', input: 1.25, output: 10.0, cacheRead: 0.125 },
+    { match: /^gemini-2\.5-flash-lite/i, label: 'Gemini 2.5 Flash-Lite', input: 0.1, output: 0.4, cacheRead: 0.01 },
+    { match: /^gemini-2\.5-flash/i, label: 'Gemini 2.5 Flash', input: 0.3, output: 2.5, cacheRead: 0.03 },
+
+    // ─── Anthropic Claude ───
+    { match: /^claude-opus-5[.-]5/i, label: 'Claude Opus 5.5', input: 4.0, output: 20.0, cacheRead: 0.2, cacheWrite: 5.0 },
+    { match: /^claude-sonnet-5[.-]5/i, label: 'Claude Sonnet 5.5', input: 2.0, output: 10.0, cacheRead: 0.2, cacheWrite: 2.5 },
+    { match: /^claude-opus-4[.-][5678]/i, label: 'Claude Opus 4.5–4.8', input: 5.0, output: 25.0, cacheRead: 0.5, cacheWrite: 6.25 },
+    { match: /^claude-opus-4(?:[.-]1)?(?:-|$)/i, label: 'Claude Opus 4', input: 15.0, output: 75.0, cacheRead: 1.5, cacheWrite: 18.75 },
+    { match: /^claude-sonnet-4(?:[.-][56])?/i, label: 'Claude Sonnet 4.x', input: 3.0, output: 15.0, cacheRead: 0.3, cacheWrite: 3.75 },
+    { match: /^claude-haiku-4[.-]5/i, label: 'Claude Haiku 4.5', input: 1.0, output: 5.0, cacheRead: 0.1, cacheWrite: 1.25 },
+
+    // ─── Domestic & Partner Models (Global USD list prices) ───
+    { match: /^deepseek-v4(?:\.\d|-\d)?-flash/i, label: 'DeepSeek-V4 Flash', input: 0.14, output: 0.28, cacheRead: 0.0028 },
+    { match: /^deepseek-v4(?:\.\d|-\d)?-pro/i, label: 'DeepSeek-V4 Pro', input: 0.435, output: 0.87, cacheRead: 0.003625 },
+    { match: /^deepseek-(?:r1|reasoner)/i, label: 'DeepSeek-R1', input: 0.55, output: 2.19, cacheRead: 0.14 },
+    { match: /^deepseek-(?:v3|chat)/i, label: 'DeepSeek-V3', input: 0.27, output: 1.1, cacheRead: 0.07 },
+    { match: /^glm-5[.-]3-flash/i, label: 'GLM-5.3 Flash', input: 0.15, output: 0.5, cacheRead: 0.03 },
+    { match: /^glm-5[.-][34]/i, label: 'GLM-5.3/5.4', input: 1.4, output: 4.4, cacheRead: 0.26 },
+    { match: /^glm-5(?:[.-][012])?/i, label: 'GLM-5.x', input: 1.0, output: 3.2, cacheRead: 0.2 },
+    { match: /^kimi-k3(?:\.\d|-\d)?(?:-pro)?/i, label: 'Kimi K3', input: 2.0, output: 10.0, cacheRead: 0.2 },
+    { match: /^kimi-k2(?:\.\d|-\d)?/i, label: 'Kimi K2.x', input: 0.95, output: 4.0, cacheRead: 0.16 },
+    { match: /^minimax-m4/i, label: 'MiniMax M4', input: 0.8, output: 3.1, cacheRead: 0.05 },
+    { match: /^minimax-m[23]/i, label: 'MiniMax M2/M3', input: 0.3, output: 1.2, cacheRead: 0.06 },
+    { match: /^qwen4-max/i, label: 'Qwen4 Max', input: 1.5, output: 4.5, cacheRead: 0.075 },
+    { match: /^qwen3[.-]8-max/i, label: 'Qwen3.8 Max', input: 2.0, output: 6.0, cacheRead: 0.2 },
+    { match: /^qwen3[.-]8-flash/i, label: 'Qwen3.8 Flash', input: 0.15, output: 0.47, cacheRead: 0.015 },
+    { match: /^doubao-seed-2[.-]1-pro/i, label: 'Doubao Seed 2.1 Pro', input: 0.86, output: 4.31, cacheRead: 0.17 },
+    { match: /^mimo-v2[.-]6-pro/i, label: 'MiMo V2.6 Pro', input: 0.43, output: 0.87, cacheRead: 0.043 },
+  ];
+
+  function normalizeModelId(raw) {
+    let s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    // Strip optional provider path prefix (e.g. openai/gpt-5.2, anthropic/claude-...)
+    if (s.includes('/')) s = s.slice(s.lastIndexOf('/') + 1);
+    // Strip parenthetical thinking/tier labels like "(High)", "(XHigh)", "(thinking)"
+    s = s.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+    // Normalize spaces and underscores to hyphens
+    s = s.replace(/[\s_]+/g, '-').replace(/-+/g, '-');
+    // Strip common gateway alias prefixes (e.g. sn-deepseek-..., sn-minimax-m4)
+    s = s.replace(/^sn-/, '');
+    // Normalize dotted versions where hyphens were used (e.g. deepseek-v4-1-flash -> deepseek-v4.1-flash, glm-5-3 -> glm-5.3)
+    s = s
+      .replace(/^(deepseek-v\d+)-(\d+)(?=-|$)/, '$1.$2')
+      .replace(/^(glm-\d+)-(\d+)(?=-|$)/, '$1.$2')
+      .replace(/^(kimi-k\d+)-(\d+)(?=-|$)/, '$1.$2')
+      .replace(/^(qwen\d+)-(\d+)(?=-|$)/, '$1.$2')
+      .replace(/^(gpt-\d+)-(\d+)(?=-|$)/, '$1.$2')
+      .replace(/^(gemini-\d+)-(\d+)(?=-|$)/, '$1.$2');
+    // Strip trailing date/effort tags while preserving "-max" on non-Claude models (e.g. qwen4-max, gpt-5.1-codex-max)
+    s = s
+      .replace(/-(?:20\d{6}|\d{4}|\d{6})$/, '')
+      .replace(/-(?:tiered-)?(?:low|medium|high|xhigh|thinking|preview)$/i, '');
+    if (s.startsWith('claude-')) s = s.replace(/-max$/i, '');
+    s = s.replace(/-(?:20\d{6}|\d{4}|\d{6})$/, '');
+    return s;
+  }
+
+  function resolveModelPrice(rawModel, now = Date.now()) {
+    const norm = normalizeModelId(rawModel);
+    if (!norm) return null;
+    for (const rule of PRICE_RULES) {
+      if (!rule.match.test(norm)) continue;
+      const rates = typeof rule.resolve === 'function' ? rule.resolve(now) : rule;
+      return {
+        label: rule.label,
+        input: rates.input,
+        output: rates.output,
+        cacheRead: rates.cacheRead ?? rates.input,
+        cacheWrite: rates.cacheWrite ?? rates.input,
+      };
+    }
+    return null;
+  }
+
+  function estimateModelCost(modelUsage, { separateReasoning = false, now = Date.now() } = {}) {
+    const rates = resolveModelPrice(modelUsage?.model, now);
+    if (!rates) return null;
+
+    const inputTok = Math.max(0, Number(modelUsage.input) || 0);
+    const baseOut = Math.max(0, Number(modelUsage.output) || 0);
+    const reasonTok = separateReasoning ? Math.max(0, Number(modelUsage.reasoning) || 0) : 0;
+    const outputTok = baseOut + reasonTok;
+    const cacheReadTok = Math.max(0, Number(modelUsage.cacheRead) || 0);
+    const cacheWriteTok = Math.max(0, Number(modelUsage.cacheWrite) || 0);
+
+    const inputUsd = (inputTok * rates.input) / 1e6;
+    const outputUsd = (outputTok * rates.output) / 1e6;
+    const cacheReadUsd = (cacheReadTok * rates.cacheRead) / 1e6;
+    const cacheWriteUsd = (cacheWriteTok * rates.cacheWrite) / 1e6;
+    const totalUsd = inputUsd + outputUsd + cacheReadUsd + cacheWriteUsd;
+    const cacheSavedUsd = cacheReadTok > 0 && rates.input > rates.cacheRead
+      ? (cacheReadTok * (rates.input - rates.cacheRead)) / 1e6
+      : 0;
+
+    return {
+      rates,
+      inputUsd,
+      outputUsd,
+      cacheReadUsd,
+      cacheWriteUsd,
+      totalUsd,
+      cacheSavedUsd,
+    };
+  }
+
+  function estimatePeriodCost(period, opts = {}) {
+    const models = Array.isArray(period?.models) ? period.models : [];
+    let totalUsd = 0;
+    let inputUsd = 0;
+    let outputUsd = 0;
+    let cacheReadUsd = 0;
+    let cacheWriteUsd = 0;
+    let cacheSavedUsd = 0;
+    let pricedCount = 0;
+    const byModel = new Map();
+
+    for (const m of models) {
+      const key = JSON.stringify([m.provider, m.model]);
+      const est = estimateModelCost(m, opts);
+      byModel.set(key, est);
+      if (!est) continue;
+      pricedCount++;
+      totalUsd += est.totalUsd;
+      inputUsd += est.inputUsd;
+      outputUsd += est.outputUsd;
+      cacheReadUsd += est.cacheReadUsd;
+      cacheWriteUsd += est.cacheWriteUsd;
+      cacheSavedUsd += est.cacheSavedUsd;
+    }
+
+    return {
+      pricedCount,
+      totalCount: models.length,
+      partial: pricedCount > 0 && pricedCount < models.length,
+      totalUsd: pricedCount > 0 ? totalUsd : null,
+      inputUsd,
+      outputUsd,
+      cacheReadUsd,
+      cacheWriteUsd,
+      cacheSavedUsd,
+      byModel,
+    };
+  }
+
+  function formatCost(usd, currency = 'USD') {
+    if (typeof usd !== 'number' || !Number.isFinite(usd)) return '';
+    const isCny = currency === 'CNY';
+    const val = isCny ? usd * CNY_PER_USD : usd;
+    const sym = isCny ? '¥' : '$';
+    if (val === 0) return sym + '0.00';
+    if (val < 0.005) return '<' + sym + '0.01';
+    if (val < 10) return sym + val.toFixed(2);
+    if (val < 100) return sym + val.toFixed(2);
+    return sym + val.toFixed(1);
+  }
+
+  function formatRateCard(rates) {
+    if (!rates) return '';
+    return `官方价 $${rates.input} / $${rates.output}（缓存 $${rates.cacheRead}）/ 1M`;
+  }
+
+  return {
+    CNY_PER_USD,
+    normalizeModelId,
+    resolveModelPrice,
+    estimateModelCost,
+    estimatePeriodCost,
+    formatCost,
+    formatRateCard,
+  };
+});
