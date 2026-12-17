@@ -141,14 +141,14 @@ window.IslandTokens = (() => {
   }
 
   const SOURCES = [
-    { id: 'all', label: '全部汇总', color: '#ffc56c', isAll: true, footer: '全部来源 · 跨渠道总账（点击来源卡可勾选/排除）', missing: '尚未读取到任何本机 Token 来源，请检查网关或客户端日志。' },
-    { id: 'magpie', label: 'Magpie 网关', color: '#87e8ff', footer: 'Magpie · 本机网关', missing: '未找到 Magpie 记录，请检查本机用量目录。' },
-    { id: 'codex', label: 'Codex 本机', color: '#10a37f', footer: 'Codex · 本机日志（不含云端）', missing: '未找到本机 Codex 会话日志（~/.codex/sessions）。' },
-    { id: 'antigravity', label: 'Antigravity', color: '#4285f4', footer: 'Antigravity · 本机历史（非公开格式）', missing: '未找到本机 Antigravity 对话历史数据库。' },
-    { id: 'gemini-trend', label: 'Gemini 趋势', color: '#8b5cf6', optional: true, isTrend: true, providerId: 'gemini', footer: 'Gemini Pro · 被动记录本机百分比趋势（0 额外请求）', missing: '等待 Gemini Pro 首次刷新后自动开始记录百分比趋势。' },
-    { id: 'claude', label: 'Claude Code', color: '#d97757', optional: true, footer: 'Claude Code · 本机日志（~/.claude/projects）', missing: '未找到本机 Claude Code 会话日志。' },
-    { id: 'gemini', label: 'Gemini CLI', color: '#8b5cf6', optional: true, footer: 'Gemini CLI · 本机日志（~/.gemini/tmp）', missing: '未找到本机 Gemini CLI 会话日志。' },
-    { id: 'opencode', label: 'OpenCode', color: '#06b6d4', optional: true, footer: 'OpenCode · 本机日志（opencode.db）', missing: '未找到本机 OpenCode 会话数据库或日志。' },
+    { id: 'all', label: '全部汇总', tabLabel: '汇总', color: '#ffc56c', isAll: true, footer: '全部来源 · 跨渠道总账（点击来源卡可勾选/排除）', missing: '尚未读取到任何本机 Token 来源，请检查网关或客户端日志。' },
+    { id: 'magpie', label: 'Magpie 网关', tabLabel: 'Magpie', color: '#87e8ff', footer: 'Magpie · 本机网关', missing: '未找到 Magpie 记录，请检查本机用量目录。' },
+    { id: 'codex', label: 'Codex 本机', tabLabel: 'Codex', color: '#10a37f', footer: 'Codex · 本机日志（不含云端）', missing: '未找到本机 Codex 会话日志（~/.codex/sessions）。' },
+    { id: 'antigravity', label: 'Antigravity', tabLabel: 'Antigravity', color: '#4285f4', footer: 'Antigravity · 本机历史（非公开格式）', missing: '未找到本机 Antigravity 对话历史数据库。' },
+    { id: 'gemini-trend', label: 'Gemini 趋势', tabLabel: 'Gemini', color: '#8b5cf6', optional: true, isTrend: true, providerId: 'gemini', footer: 'Gemini Pro · 被动记录本机百分比趋势（0 额外请求）', missing: '等待 Gemini Pro 首次刷新后自动开始记录百分比趋势。' },
+    { id: 'claude', label: 'Claude Code', tabLabel: 'Claude', color: '#d97757', optional: true, footer: 'Claude Code · 本机日志（~/.claude/projects）', missing: '未找到本机 Claude Code 会话日志。' },
+    { id: 'gemini', label: 'Gemini CLI', tabLabel: 'Gemini CLI', color: '#8b5cf6', optional: true, footer: 'Gemini CLI · 本机日志（~/.gemini/tmp）', missing: '未找到本机 Gemini CLI 会话日志。' },
+    { id: 'opencode', label: 'OpenCode', tabLabel: 'OpenCode', color: '#06b6d4', optional: true, footer: 'OpenCode · 本机日志（opencode.db）', missing: '未找到本机 OpenCode 会话数据库或日志。' },
   ];
 
   function buildProviderQuotaAccounts(sourceId, model, providers) {
@@ -289,9 +289,10 @@ window.IslandTokens = (() => {
 
     function sourceTabsHtml() {
       const list = visibleSources();
-      const multiClass = list.length > 3 ? ' is-multi' : '';
+      const compact = list.length > 3;
+      const multiClass = compact ? ' is-multi' : '';
       return `<div class="tk-sources${multiClass}" role="tablist" aria-label="Token 数据来源">${list.map((s) =>
-        `<button class="tk-src-btn" role="tab" data-source="${s.id}" aria-selected="${source === s.id}"><span class="tk-pdot" style="background:${s.color}"></span>${esc(s.label)}</button>`
+        `<button class="tk-src-btn" role="tab" data-source="${s.id}" aria-selected="${source === s.id}" title="${esc(s.label)}"><span class="tk-pdot" style="background:${s.color}"></span>${esc(compact ? (s.tabLabel || s.label) : s.label)}</button>`
       ).join('')}</div>`;
     }
 

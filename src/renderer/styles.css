@@ -316,10 +316,11 @@ svg, .dot { flex: none; }
   background: var(--inset); border: 1px solid var(--line);
 }
 .tk-sources.is-multi {
-  display: flex; align-items: center; overflow-x: auto; scrollbar-width: none;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 3px;
 }
-.tk-sources.is-multi::-webkit-scrollbar { display: none; }
-.tk-sources.is-multi .tk-src-btn { flex: 1 0 auto; padding: 0 9px; }
+.tk-sources.is-multi .tk-src-btn {
+  flex: 1 0 auto; height: 25px; padding: 0 7px; gap: 4px; font-size: 11px;
+}
 .tk-src-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   height: 26px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 500;
