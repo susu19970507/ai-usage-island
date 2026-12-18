@@ -16,6 +16,12 @@ const {
 const path = require('path');
 const zlib = require('zlib');
 
+// This 2D translucent overlay does not need Chromium's heavyweight GPU process (~200 MB RAM + boot shader init).
+if (typeof app?.disableHardwareAcceleration === 'function') app.disableHardwareAcceleration();
+if (typeof app?.commandLine?.appendSwitch === 'function') {
+  app.commandLine.appendSwitch('disable-features', 'Spellcheck,AutofillServerCommunication');
+}
+
 const {
   DEFAULT_CONFIG,
   checkAccountsFile,
@@ -33,12 +39,20 @@ const {
 const { StorageError } = require('./json-file');
 const { getSecret, setSecret } = require('./secrets');
 const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./providers/registry');
-const { resolveDraftCredentials, testConnection } = require('./account-test');
 const magpie = require('./magpie');
 const { createLocalReader, detectLocalSources } = require('./local-tokens');
 const { createQuotaHistoryStore } = require('./quota-history');
 const getMagpieUsage = magpie.createReader();
-const quotaHistory = createQuotaHistoryStore();
+let quotaHistory = null;
+function getQuotaHistory() {
+  if (!quotaHistory) quotaHistory = createQuotaHistoryStore();
+  return quotaHistory;
+}
+let accountTestModule = null;
+function getAccountTest() {
+  if (!accountTestModule) accountTestModule = require('./account-test');
+  return accountTestModule;
+}
 const localTokenReaders = {
   codex: createLocalReader('codex'),
   antigravity: createLocalReader('antigravity'),
@@ -51,7 +65,6 @@ const magpieLive = magpie.createLiveWatcher(undefined, (live) => {
     mainWindow.webContents.send('magpie:live', live);
   }
 });
-const { createWindowsDetector } = require('./dnd');
 const { UsageScheduler } = require('./scheduler');
 
 const WIN_HEIGHT = 720;
@@ -316,6 +329,7 @@ function syncDndVisibility() {
 }
 
 function startDndWatcher() {
+  const { createWindowsDetector } = require('./dnd');
   detectFullscreen = createWindowsDetector();
   if (!detectFullscreen) return;
   if (dndTimer) clearInterval(dndTimer);
@@ -502,7 +516,7 @@ function prepareDraft(draft) {
       return { ok: false, error: '更换接入方式或网关后，请重新填写凭据。' };
     }
   }
-  const creds = resolveDraftCredentials(provider, draft, getSecret);
+  const creds = getAccountTest().resolveDraftCredentials(provider, draft, getSecret);
   return creds.ok ? { ok: true, provider, creds } : { ok: false, error: creds.error };
 }
 
@@ -688,7 +702,7 @@ function buildFullPayload(schedulerPayload) {
 
 function broadcastUpdate(schedulerPayload) {
   const full = buildFullPayload(schedulerPayload);
-  quotaHistory.recordPayload(full);
+  if (backgroundStarted) getQuotaHistory().recordPayload(full);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('usage:update', full);
   }
@@ -705,6 +719,20 @@ function reloadAllPlugins() {
   registry = next;
   scheduler.setProvidersAndAccounts(registry.providers, accounts);
   return { count: registry.providers.length, errors: registry.errors };
+}
+
+let backgroundStarted = false;
+function startBackgroundServices() {
+  if (backgroundStarted) return;
+  backgroundStarted = true;
+  startDndWatcher();
+  if (detectFullscreen && config.gameAutoDnd && detectFullscreen().active) {
+    autoDndActive = true;
+    syncDndVisibility();
+    updateTray();
+  }
+  if (scheduler && typeof scheduler.start === 'function') scheduler.start();
+  magpieLive.start();
 }
 
 function createWindow() {
@@ -753,6 +781,9 @@ function createWindow() {
     broadcastUpdate(scheduler.getPayload());
     syncDndVisibility();
     if (!isDndActive() && !config.pinned) peekIsland(4200);
+    if (typeof setTimeout === 'function' && scheduler) {
+      setTimeout(startBackgroundServices, 220);
+    }
   });
 }
 
@@ -773,7 +804,7 @@ function setupIpc() {
   ipcMain.handle('island:quota-trend', (_e, providerId) => {
     const pid = String(providerId || 'gemini');
     const activeIds = accounts.filter((a) => a.enabled && a.providerId === pid).map((a) => a.id);
-    return quotaHistory.getProviderTrend(pid, Date.now(), activeIds);
+    return getQuotaHistory().getProviderTrend(pid, Date.now(), activeIds);
   });
   ipcMain.handle('island:local-tokens', (_e, source) => {
     const reader = localTokenReaders[source];
@@ -794,7 +825,7 @@ function setupIpc() {
   handleStorage('island:test-account', (_e, draft = {}) => {
     const prepared = prepareDraft(draft);
     if (!prepared.ok) return prepared;
-    return testConnection(prepared.provider, draft, prepared.creds, { fetch: proxiedFetch, config });
+    return getAccountTest().testConnection(prepared.provider, draft, prepared.creds, { fetch: proxiedFetch, config });
   });
 
   handleStorage('island:save-account', async (_e, draft = {}) => {
@@ -805,7 +836,7 @@ function setupIpc() {
     const original = draft.id && accounts.find(a => a.id === draft.id);
     let preview = null;
     if (authMode === 'api-key' || authMode === 'cookie') {
-      const check = await testConnection(provider, draft, creds, { fetch: proxiedFetch, config });
+      const check = await getAccountTest().testConnection(provider, draft, creds, { fetch: proxiedFetch, config });
       if (!check.ok) return { ok: false, error: check.error };
       preview = { plan: check.plan, balance: check.balance, windows: check.windows };
     }
@@ -966,26 +997,24 @@ if (!gotLock) {
       }
     });
 
+    // Show cached Dynamic Island UI first so first-paint never waits on Tray, koffi, DPAPI, or agy CLI.
+    setupIpc();
+    createWindow();
+    startCursorWatcher();
+
     tray = new Tray(buildStatusIconPng('idle'));
     tray.setToolTip('AI 用量灵动岛');
     tray.on('click', () => toggleIsland());
     rebuildTrayMenu();
-
-    setupIpc();
-    startDndWatcher();
-    if (detectFullscreen && config.gameAutoDnd && detectFullscreen().active) {
-      autoDndActive = true;
-    }
-    createWindow();
-    startCursorWatcher();
-    scheduler.start();
-    magpieLive.start();
 
     globalShortcut.register(HOTKEY, () => toggleIsland());
 
     screen.on('display-metrics-changed', positionWindow);
     screen.on('display-added', positionWindow);
     screen.on('display-removed', positionWindow);
+
+    // Safety fallback in case did-finish-load takes longer than expected.
+    setTimeout(startBackgroundServices, 1200);
   });
 
   app.on('will-quit', () => {
@@ -994,7 +1023,7 @@ if (!gotLock) {
     if (dndTimer) clearInterval(dndTimer);
     if (scheduler) scheduler.stop();
     magpieLive.stop();
-    quotaHistory.stop();
+    if (quotaHistory) quotaHistory.stop();
     Object.values(localTokenReaders).forEach((reader) => reader.stop());
   });
 
