@@ -492,6 +492,7 @@ function openAccountCenter(opts = {}) {
       process.stderr.write(`[center:${event.level}] ${event.message} (${event.sourceId}:${event.lineNumber})\n`);
     }
   });
+  hardenWindowNavigation(centerWindow);
 
   centerWindow.on('closed', () => {
     centerWindow = null;
@@ -735,6 +736,19 @@ function startBackgroundServices() {
   magpieLive.start();
 }
 
+function hardenWindowNavigation(win) {
+  const wc = win?.webContents;
+  if (!wc) return;
+  if (typeof wc.setWindowOpenHandler === 'function') {
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  }
+  if (typeof wc.on === 'function') {
+    wc.on('will-navigate', (event, url) => {
+      if (typeof url === 'string' && !url.startsWith('file://')) event.preventDefault();
+    });
+  }
+}
+
 function createWindow() {
   const winW = currentWindowWidth();
   mainWindow = new BrowserWindow({
@@ -774,6 +788,7 @@ function createWindow() {
   mainWindow.webContents.on('render-process-gone', (_e, details) => {
     process.stderr.write(`[renderer-gone] ${JSON.stringify(details)}\n`);
   });
+  hardenWindowNavigation(mainWindow);
 
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   mainWindow.webContents.once('did-finish-load', () => {

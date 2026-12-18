@@ -932,8 +932,8 @@ window.IslandTokens = (() => {
     function trendDefaultReadout(win) {
       const parts = [];
       if (win.totalBurned > 0) {
-        const prefix = days === 1 ? '今日' : (days === 0 ? '累计' : `近 ${days} 天`);
-        parts.push(`${prefix}累耗 ${exact.format(win.totalBurned)}%`);
+        const prefix = days === 1 ? '今日累耗' : (days === 0 ? '累计消耗' : `近 ${days} 天累耗`);
+        parts.push(`${prefix} ${exact.format(win.totalBurned)}%`);
       } else {
         parts.push('已开始被动记录 · 有变化时绘制增量');
       }

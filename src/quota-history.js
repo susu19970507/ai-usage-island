@@ -53,10 +53,16 @@ function resetDiffMs(a, b) {
   return Math.abs(ta - tb);
 }
 
+function isIdleRollingWindow(a, b) {
+  return a.used === 0 && b.used === 0;
+}
+
 function windowsEqual(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].id !== b[i].id || a[i].used !== b[i].used || resetDiffMs(a[i].resetsAt, b[i].resetsAt) >= 60_000) return false;
+    if (a[i].id !== b[i].id || a[i].used !== b[i].used) return false;
+    // Idle 0% windows (e.g. Codex / Antigravity 5h) often return a rolling resetsAt = now + 5h.
+    if (!isIdleRollingWindow(a[i], b[i]) && resetDiffMs(a[i].resetsAt, b[i].resetsAt) >= 60_000) return false;
   }
   return true;
 }
@@ -141,7 +147,8 @@ function summarizeAccountPoints(points, now = Date.now()) {
           }
 
           if (prev) {
-            const resetChanged = resetDiffMs(prev.resetsAt, w.resetsAt) >= 60_000;
+            const idleRolling = isIdleRollingWindow(prev, w);
+            const resetChanged = !idleRolling && resetDiffMs(prev.resetsAt, w.resetsAt) >= 60_000;
             const drop = round1(prev.used - w.used);
             const gain = round1(w.used - prev.used);
             if (resetChanged || drop >= 5) {

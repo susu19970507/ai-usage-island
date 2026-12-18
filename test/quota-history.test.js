@@ -122,4 +122,35 @@ describe('Passive local quota history recorder', () => {
     assert.equal(trend.sampleCount, 1);
     assert.equal(trend.periods[0].windows[0].latestUsed, 42);
   });
+
+  it('ignores rolling resetsAt drift when quota stays idle at 0% (no bloat or fake resets)', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'island-qhist-idle-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, 'quota-history.json');
+    const store = createQuotaHistoryStore(file);
+    t.after(() => store.stop());
+
+    const t0 = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    let recorded = 0;
+    for (let i = 0; i < 10; i++) {
+      const ts = t0 + i * 60_000;
+      recorded += store.recordPayload({
+        providers: [{
+          id: 'acc-codex',
+          providerId: 'codex',
+          name: 'Codex',
+          enabled: true,
+          snapshot: {
+            ok: true,
+            updatedAt: new Date(ts).toISOString(),
+            windows: [{ id: 'primary', title: '5 小时', usedPercent: 0, resetsAt: new Date(ts + 5 * 3600_000).toISOString() }],
+          },
+        }],
+      }, ts);
+    }
+    assert.equal(recorded, 1);
+    const trend = store.getProviderTrend('codex', t0 + 600_000, ['acc-codex']);
+    assert.equal(trend.sampleCount, 1);
+    assert.equal(trend.periods[0].windows[0].resets, 0);
+  });
 });
