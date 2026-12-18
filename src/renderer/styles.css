@@ -179,6 +179,13 @@ svg, .dot { flex: none; }
   background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none;
 }
+.alert-pill.is-ok {
+  background: color-mix(in srgb, var(--ok) 13%, transparent); color: var(--ok);
+}
+.win-eta {
+  margin-top: 4px; font-size: 10px; font-weight: 560; color: var(--warn);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .island-footer { flex: none; color: var(--muted); font-size: 11px; padding: 9px 20px 12px; }
 .footer-right { gap: 10px; }
 .hotkey-hint { padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); font-size: 10px; }
@@ -450,9 +457,53 @@ svg, .dot { flex: none; }
   background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn);
 }
 .tk-cost-note {
-  min-width: 0; font-size: 10.5px; color: var(--muted); text-align: right;
+  min-width: 0; font-size: 10px; color: var(--muted); text-align: right;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.tk-cost-actions {
+  display: flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 0; flex: 1;
+}
+.tk-mini-btn {
+  flex: none; padding: 2px 6px; border-radius: 6px; font-size: 10px; font-weight: 550;
+  color: var(--sub); background: var(--inset); border: 1px solid var(--line); white-space: nowrap;
+}
+.tk-mini-btn:hover { color: var(--ink); border-color: var(--edge); }
+.tk-mini-btn.is-on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.tk-rate-panel {
+  margin-top: 7px; padding: 8px 9px; border-radius: 10px;
+  background: var(--inset); border: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 6px; font-size: 10.5px; color: var(--sub);
+}
+.tk-rate-row, .tk-rate-add { display: flex; align-items: center; gap: 5px; }
+.tk-rate-panel input {
+  min-width: 0; height: 22px; padding: 0 5px; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  font: inherit; font-size: 10.5px; user-select: text;
+}
+#tk-fx-input { width: 54px; }
+#tk-cp-model { flex: 1.8; }
+#tk-cp-in, #tk-cp-out, #tk-cp-cr { flex: 1; width: 42px; }
+.tk-unp-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.tk-unp-chip {
+  padding: 1px 6px; border-radius: 5px; font-size: 9.5px;
+  color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+}
+.tk-cp-list { display: flex; flex-direction: column; gap: 3px; }
+.tk-cp-item {
+  display: flex; align-items: center; gap: 6px; font-size: 10px;
+  padding: 2px 6px; border-radius: 5px; background: var(--surface);
+}
+.tk-cp-item span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-cp-item b { color: var(--warn); font-weight: 600; white-space: nowrap; }
+.tk-cp-del { color: var(--muted); padding: 0 3px; font-size: 12px; line-height: 1; }
+.tk-cp-del:hover { color: var(--danger); }
+.tk-trend-accs { margin: 0 0 8px; }
+.tk-eta-pill {
+  margin-top: 6px; padding: 4px 8px; border-radius: 7px; font-size: 10.5px;
+}
+.tk-eta-pill.is-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.tk-eta-pill.is-ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); }
 .tk-all-ledger { margin-top: 8px; }
 .tk-all-grid {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;

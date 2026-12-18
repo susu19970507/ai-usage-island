@@ -9,10 +9,12 @@ const {
   ipcMain,
   shell,
   clipboard,
+  dialog,
   globalShortcut,
   net,
   session,
 } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
@@ -483,7 +485,7 @@ function openAccountCenter(opts = {}) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -771,7 +773,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -816,10 +818,31 @@ function setupIpc() {
   ipcMain.handle('island:magpie-usage', () => getMagpieUsage());
   ipcMain.handle('island:magpie-live', () => magpieLive.getSnapshot());
   ipcMain.handle('island:local-sources', () => detectLocalSources());
-  ipcMain.handle('island:quota-trend', (_e, providerId) => {
+  ipcMain.handle('island:quota-trend', (_e, providerId, selectedSlot) => {
     const pid = String(providerId || 'gemini');
     const activeIds = accounts.filter((a) => a.enabled && a.providerId === pid).map((a) => a.id);
-    return getQuotaHistory().getProviderTrend(pid, Date.now(), activeIds);
+    const slot = Number.isInteger(selectedSlot) ? selectedSlot : 0;
+    return getQuotaHistory().getProviderTrend(pid, Date.now(), activeIds, slot);
+  });
+  ipcMain.handle('island:eta-map', () => getQuotaHistory().getEtaMap());
+  ipcMain.handle('island:save-export', async (_e, { defaultName, content, ext } = {}) => {
+    try {
+      if (typeof content !== 'string' || !content.length) return { ok: false, error: '内容为空' };
+      const safeExt = ext === 'md' ? 'md' : 'csv';
+      const safeName = String(defaultName || `ai-usage-report.${safeExt}`).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').slice(0, 80);
+      const res = await dialog.showSaveDialog({
+        title: safeExt === 'md' ? '导出 Markdown 报告' : '导出 CSV 用量账单',
+        defaultPath: safeName,
+        filters: safeExt === 'md'
+          ? [{ name: 'Markdown', extensions: ['md'] }]
+          : [{ name: 'CSV 表格', extensions: ['csv'] }],
+      });
+      if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+      fs.writeFileSync(res.filePath, content, 'utf8');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '保存文件失败' };
+    }
   });
   ipcMain.handle('island:local-tokens', (_e, source) => {
     const reader = localTokenReaders[source];

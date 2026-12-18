@@ -24,6 +24,7 @@ class UsageScheduler extends EventEmitter {
     this.timers = new Map();
     this.inFlight = new Map();
     this.alertedKeys = new Set();
+    this.prevWindowState = new Map();
     this.started = false;
 
     this._syncAccounts(accounts || this._fallbackAccounts(providers || []), cache);
@@ -53,6 +54,9 @@ class UsageScheduler extends EventEmitter {
     this.states.delete(id);
     for (const key of this.alertedKeys) {
       if (key.startsWith(id + ':')) this.alertedKeys.delete(key);
+    }
+    for (const key of this.prevWindowState.keys()) {
+      if (key.startsWith(id + ':')) this.prevWindowState.delete(key);
     }
   }
 
@@ -329,20 +333,42 @@ class UsageScheduler extends EventEmitter {
 
   _checkAlerts(snapshot) {
     if (!Array.isArray(snapshot.windows)) return;
+    const rawThr = Number(this.config?.alertThresholdPercent);
+    const threshold = Number.isFinite(rawThr) && rawThr >= 50 && rawThr <= 99 ? rawThr : ALERT_THRESHOLD;
+    const notifyReset = this.config?.notifyOnReset !== false;
     for (const w of snapshot.windows) {
       if (typeof w.usedPercent !== 'number') continue;
-      const key = `${snapshot.id}:${w.id}:${w.resetsAt || 'none'}`;
-      if (w.usedPercent >= ALERT_THRESHOLD) {
-        if (!this.alertedKeys.has(key)) {
-          this.alertedKeys.add(key);
+      const winKey = `${snapshot.id}:${w.id}`;
+      const prev = this.prevWindowState.get(winKey);
+      this.prevWindowState.set(winKey, { usedPercent: w.usedPercent, resetsAt: w.resetsAt || null });
+
+      if (notifyReset && prev && prev.usedPercent >= 60) {
+        const drop = prev.usedPercent - w.usedPercent;
+        const resetChanged = prev.resetsAt && w.resetsAt && prev.resetsAt !== w.resetsAt && w.usedPercent <= 20;
+        if (resetChanged || (drop >= 25 && w.usedPercent <= 20)) {
           this.emit('alert', {
+            kind: 'reset',
             providerId: snapshot.id,
             providerName: snapshot.name,
             windowTitle: w.title,
             usedPercent: w.usedPercent,
           });
         }
-      } else if (w.usedPercent < ALERT_THRESHOLD - 10) {
+      }
+
+      const key = `${snapshot.id}:${w.id}:${w.resetsAt || 'none'}`;
+      if (w.usedPercent >= threshold) {
+        if (!this.alertedKeys.has(key)) {
+          this.alertedKeys.add(key);
+          this.emit('alert', {
+            kind: 'threshold',
+            providerId: snapshot.id,
+            providerName: snapshot.name,
+            windowTitle: w.title,
+            usedPercent: w.usedPercent,
+          });
+        }
+      } else if (w.usedPercent < threshold - 10) {
         this.alertedKeys.delete(key);
       }
     }

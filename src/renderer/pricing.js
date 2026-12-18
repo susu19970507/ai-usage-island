@@ -118,7 +118,23 @@
     return s;
   }
 
-  function resolveModelPrice(rawModel, now = Date.now()) {
+  function lookupCustomPrice(rawModel, customPrices) {
+    if (!customPrices || typeof customPrices !== 'object') return null;
+    const rawKey = String(rawModel || '').trim().toLowerCase();
+    const normKey = normalizeModelId(rawModel);
+    const hit = customPrices[rawKey] || (normKey ? customPrices[normKey] : null);
+    if (!hit || typeof hit !== 'object') return null;
+    const input = Number(hit.input);
+    const output = Number(hit.output);
+    if (!Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) return null;
+    const cacheRead = Number.isFinite(Number(hit.cacheRead)) && Number(hit.cacheRead) >= 0 ? Number(hit.cacheRead) : input;
+    const cacheWrite = Number.isFinite(Number(hit.cacheWrite)) && Number(hit.cacheWrite) >= 0 ? Number(hit.cacheWrite) : input;
+    return { label: hit.label || rawModel, input, output, cacheRead, cacheWrite, custom: true };
+  }
+
+  function resolveModelPrice(rawModel, now = Date.now(), customPrices = null) {
+    const custom = lookupCustomPrice(rawModel, customPrices);
+    if (custom) return custom;
     const norm = normalizeModelId(rawModel);
     if (!norm) return null;
     for (const rule of PRICE_RULES) {
@@ -135,8 +151,8 @@
     return null;
   }
 
-  function estimateModelCost(modelUsage, { separateReasoning = false, now = Date.now() } = {}) {
-    const rates = resolveModelPrice(modelUsage?.model, now);
+  function estimateModelCost(modelUsage, { separateReasoning = false, now = Date.now(), customPrices = null } = {}) {
+    const rates = resolveModelPrice(modelUsage?.model, now, customPrices);
     if (!rates) return null;
 
     const inputTok = Math.max(0, Number(modelUsage.input) || 0);
@@ -218,7 +234,7 @@
     };
   }
 
-  function mergeSourcePeriods(entries, days, { excluded = null, now = Date.now() } = {}) {
+  function mergeSourcePeriods(entries, days, { excluded = null, now = Date.now(), customPrices = null } = {}) {
     const excludedSet = excluded instanceof Set ? excluded : new Set(Array.isArray(excluded) ? excluded : []);
     const bucketCount = days === 1 ? 24 : (days === 0 ? 12 : days);
     const series = Array.from({ length: bucketCount }, () => ({ input: 0, output: 0, cacheRead: 0, calls: 0 }));
@@ -246,7 +262,7 @@
       const p = entry?.period;
       if (!p) continue;
       const sepReason = isSeparateReasoningSource(entry.id);
-      const srcCost = estimatePeriodCost(p, { separateReasoning: sepReason, now });
+      const srcCost = estimatePeriodCost(p, { separateReasoning: sepReason, now, customPrices });
       const included = !excludedSet.has(entry.id);
       const vol = (p.input || 0) + (p.output || 0);
       sources.push({
@@ -313,14 +329,15 @@
     if (flowSec > 0) merged.tokPerSec = Math.round((flowOut / flowSec) * 10) / 10;
     merged.models.sort((a, b) => (b.input + b.output) - (a.input + a.output) || b.calls - a.calls);
 
-    const cost = estimatePeriodCost(merged, { now });
+    const cost = estimatePeriodCost(merged, { now, customPrices });
     return { period: merged, cost, sources };
   }
 
-  function formatCost(usd, currency = 'USD') {
+  function formatCost(usd, currency = 'USD', cnyPerUsd = CNY_PER_USD) {
     if (typeof usd !== 'number' || !Number.isFinite(usd)) return '';
     const isCny = currency === 'CNY';
-    const val = isCny ? usd * CNY_PER_USD : usd;
+    const rate = Number.isFinite(Number(cnyPerUsd)) && Number(cnyPerUsd) > 0 ? Number(cnyPerUsd) : CNY_PER_USD;
+    const val = isCny ? usd * rate : usd;
     const sym = isCny ? '¥' : '$';
     if (val <= 0) return sym + '0.00';
     if (val < 0.005) return '<' + sym + '0.01';
@@ -331,7 +348,68 @@
 
   function formatRateCard(rates) {
     if (!rates) return '';
-    return `官方价 $${rates.input} / $${rates.output}（缓存 $${rates.cacheRead}）/ 1M`;
+    const prefix = rates.custom ? '自定义价' : '官方价';
+    return `${prefix} $${rates.input} / $${rates.output}（缓存 $${rates.cacheRead}）/ 1M`;
+  }
+
+  function csvCell(v) {
+    const s = String(v ?? '');
+    // Guard against spreadsheet formula injection on user-supplied or model labels.
+    const safe = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  }
+
+  function buildCsvReport(period, costEst, { sourceLabel = '', currency = 'USD', cnyPerUsd = CNY_PER_USD } = {}) {
+    const rate = Number.isFinite(Number(cnyPerUsd)) && Number(cnyPerUsd) > 0 ? Number(cnyPerUsd) : CNY_PER_USD;
+    const header = ['来源', '服务商', '模型', '输入Tokens', '输出Tokens', '推理Tokens', '缓存读取', '缓存写入', '调用次数', `预估费用(${currency})`, `缓存节省(${currency})`, '单价来源'];
+    const rows = [header.map(csvCell).join(',')];
+    for (const m of Array.isArray(period?.models) ? period.models : []) {
+      const est = costEst?.byModel?.get(modelKey(m)) || null;
+      const toCur = (usd) => (usd == null ? '' : (currency === 'CNY' ? usd * rate : usd).toFixed(4));
+      rows.push([
+        m._sourceLabel || sourceLabel,
+        m.provider,
+        m.model,
+        m.input || 0,
+        m.output || 0,
+        m.reasoning || 0,
+        m.cacheRead || 0,
+        m.cacheWrite || 0,
+        m.calls || 0,
+        est ? toCur(est.totalUsd) : '',
+        est ? toCur(est.cacheSavedUsd) : '',
+        est ? (est.rates?.custom ? '自定义' : '官方标准价') : '未定价',
+      ].map(csvCell).join(','));
+    }
+    return '\uFEFF' + rows.join('\r\n');
+  }
+
+  function buildMarkdownReport(period, costEst, { sourceLabel = '全部汇总', daysLabel = '今天', currency = 'USD', cnyPerUsd = CNY_PER_USD, limit = 15 } = {}) {
+    const totalVol = (period?.input || 0) + (period?.output || 0);
+    const fmtInt = (n) => Math.round(n || 0).toLocaleString('en-US');
+    const lines = [
+      `## AI Usage Island 用量报告（${sourceLabel} · ${daysLabel}）`,
+      '',
+      `- 总用量：**${fmtInt(totalVol)}** Tokens（输入 ${fmtInt(period?.input)} / 输出 ${fmtInt(period?.output)} / 缓存读 ${fmtInt(period?.cacheRead)} / 推理 ${fmtInt(period?.reasoning)}）`,
+      `- 调用次数：**${fmtInt(period?.calls)}** 次`,
+    ];
+    if (costEst?.totalUsd != null) {
+      lines.push(`- 官方 API 预估：**≈ ${formatCost(costEst.totalUsd, currency, cnyPerUsd)}${costEst.partial ? '+' : ''}**（缓存省约 ${formatCost(costEst.cacheSavedUsd, currency, cnyPerUsd)}，仅供参考非订阅扣费）`);
+    }
+    const models = Array.isArray(period?.models) ? period.models.slice(0, limit) : [];
+    if (models.length) {
+      lines.push('', '| 模型 | 来源/服务商 | Tokens | 次数 | 预估费用 |', '| --- | --- | ---: | ---: | ---: |');
+      for (const m of models) {
+        const est = costEst?.byModel?.get(modelKey(m)) || null;
+        const src = m._sourceLabel || m.provider || '';
+        const cText = est ? `≈ ${formatCost(est.totalUsd, currency, cnyPerUsd)}` : '未定价';
+        lines.push(`| ${m.model} | ${src} | ${fmtInt((m.input || 0) + (m.output || 0))} | ${fmtInt(m.calls)} | ${cText} |`);
+      }
+      if ((period?.models?.length || 0) > limit) {
+        lines.push('', `> 其余 ${period.models.length - limit} 个模型已省略，完整明细请使用「导出 CSV」。`);
+      }
+    }
+    return lines.join('\n');
   }
 
   return {
@@ -345,5 +423,7 @@
     mergeSourcePeriods,
     formatCost,
     formatRateCard,
+    buildCsvReport,
+    buildMarkdownReport,
   };
 });

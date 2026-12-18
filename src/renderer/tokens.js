@@ -229,13 +229,30 @@ window.IslandTokens = (() => {
     let days = 1;
     let chartMetric = 'tokens'; // 'tokens' | 'cache' | 'calls'
     let trendWindowId = '';     // selected window id inside trend view
+    let trendSlot = 0;          // selected account slot inside trend view
+    let ratePanelOpen = false;  // collapsible exchange rate & custom model pricing editor
     let providerFilter = 'all'; // 'all' | '__quota__' | <provider slug>
     let sortBy = 'tokens';      // 'tokens' | 'cost' | 'calls' | 'cache' | 'quota'
     let currency = 'USD';       // 'USD' | 'CNY'
+    let cnyPerUsd = 7.2;
+    let customPrices = {};
     try {
       const saved = window.localStorage?.getItem('ai-usage-island.currency');
       if (saved === 'USD' || saved === 'CNY') currency = saved;
+      const savedPricing = JSON.parse(window.localStorage?.getItem('ai-usage-island.pricing') || 'null');
+      if (savedPricing && typeof savedPricing === 'object') {
+        const rate = Number(savedPricing.cnyPerUsd);
+        if (Number.isFinite(rate) && rate > 0 && rate < 100) cnyPerUsd = rate;
+        if (savedPricing.customPrices && typeof savedPricing.customPrices === 'object') {
+          customPrices = savedPricing.customPrices;
+        }
+      }
     } catch { /* ignore storage errors */ }
+    function savePricingPrefs() {
+      try {
+        window.localStorage?.setItem('ai-usage-island.pricing', JSON.stringify({ cnyPerUsd, customPrices }));
+      } catch { /* ignore */ }
+    }
     let searchQuery = '';
     const cacheBySource = Object.create(null);
     let data;
@@ -253,8 +270,9 @@ window.IslandTokens = (() => {
       separateReasoning: pricing?.isSeparateReasoningSource
         ? pricing.isSeparateReasoningSource(srcId)
         : (srcId === 'antigravity' || srcId === 'gemini' || srcId === 'opencode'),
+      customPrices,
     });
-    const fmtCost = (usd) => (pricing ? pricing.formatCost(usd, currency) : '');
+    const fmtCost = (usd) => (pricing ? pricing.formatCost(usd, currency, cnyPerUsd) : '');
 
     function costBreakdownTip(est, { rates = null, partial = false, pricedCount = 0, totalCount = 0, separateReasoning = pricingOpts().separateReasoning } = {}) {
       if (!est || !pricing) return '';
@@ -551,6 +569,8 @@ window.IslandTokens = (() => {
       }
 
       let costRowHtml = '';
+      let ratePanelHtml = '';
+      const hasModels = Array.isArray(p.models) && p.models.length > 0;
       if (costEst && costEst.pricedCount > 0 && costEst.totalUsd != null) {
         const costTip = costBreakdownTip(costEst, {
           partial: costEst.partial,
@@ -559,15 +579,59 @@ window.IslandTokens = (() => {
         }) + '\n点击切换 USD / CNY 显示';
         const noteParts = [];
         if (costEst.cacheSavedUsd >= 0.01) noteParts.push('缓存省 ' + fmtCost(costEst.cacheSavedUsd));
-        if (costEst.partial) noteParts.push(`已估 ${costEst.pricedCount}/${costEst.totalCount} 模型`);
-        if (!noteParts.length) noteParts.push('官方 API 标准价 · 参考');
+        if (costEst.partial) noteParts.push(`已估 ${costEst.pricedCount}/${costEst.totalCount}`);
         costRowHtml = `<div class="tk-cost-row">
           <button type="button" class="tk-cost-pill" id="tk-cost-toggle" title="${esc(costTip)}">
             <span class="tk-cost-label">API 预估</span>
             <b>≈ ${esc(fmtCost(costEst.totalUsd))}${costEst.partial ? '+' : ''}</b>
             <span class="tk-cost-cur">${currency === 'USD' ? 'USD⇄¥' : 'CNY⇄$'}</span>
           </button>
-          <span class="tk-cost-note" title="${esc(costTip)}">${esc(noteParts.join(' · '))}</span>
+          <div class="tk-cost-actions">
+            ${noteParts.length ? `<span class="tk-cost-note" title="${esc(costTip)}">${esc(noteParts.join(' · '))}</span>` : ''}
+            <button type="button" class="tk-mini-btn ${ratePanelOpen ? 'is-on' : ''}" id="tk-rate-btn" title="汇率与自定义模型单价">费率</button>
+            ${hasModels ? `<button type="button" class="tk-mini-btn" id="tk-export-md" title="复制 Markdown 日报">日报</button><button type="button" class="tk-mini-btn" id="tk-export-csv" title="导出 CSV 账单">CSV</button>` : ''}
+          </div>
+        </div>`;
+      } else if (hasModels) {
+        costRowHtml = `<div class="tk-cost-row">
+          <span class="tk-cost-note">暂无匹配单价</span>
+          <div class="tk-cost-actions">
+            <button type="button" class="tk-mini-btn ${ratePanelOpen ? 'is-on' : ''}" id="tk-rate-btn" title="汇率与自定义模型单价">费率</button>
+            <button type="button" class="tk-mini-btn" id="tk-export-md" title="复制 Markdown 日报">日报</button>
+            <button type="button" class="tk-mini-btn" id="tk-export-csv" title="导出 CSV 账单">CSV</button>
+          </div>
+        </div>`;
+      }
+
+      if (ratePanelOpen && pricing) {
+        const unpriced = [];
+        const seenUnp = new Set();
+        for (const m of p.models || []) {
+          if (costEst?.byModel?.get(modelKey(m))) continue;
+          const norm = pricing.normalizeModelId(m.model);
+          if (norm && !seenUnp.has(norm)) {
+            seenUnp.add(norm);
+            unpriced.push({ raw: m.model, norm });
+          }
+          if (unpriced.length >= 6) break;
+        }
+        const customEntries = Object.entries(customPrices);
+        ratePanelHtml = `<div class="tk-rate-panel" id="tk-rate-panel">
+          <div class="tk-rate-row">
+            <span>汇率 1 USD =</span>
+            <input type="number" id="tk-fx-input" step="0.01" min="0.1" max="99" value="${esc(cnyPerUsd)}" />
+            <span>CNY</span>
+            <button type="button" class="tk-mini-btn is-on" id="tk-fx-save">保存</button>
+          </div>
+          <div class="tk-rate-add">
+            <input type="text" id="tk-cp-model" placeholder="模型名 (如 gemini-helium)" />
+            <input type="number" id="tk-cp-in" step="0.01" min="0" placeholder="输入$" />
+            <input type="number" id="tk-cp-out" step="0.01" min="0" placeholder="输出$" />
+            <input type="number" id="tk-cp-cr" step="0.01" min="0" placeholder="缓存$" />
+            <button type="button" class="tk-mini-btn is-on" id="tk-cp-add">添加</button>
+          </div>
+          ${unpriced.length ? `<div class="tk-unp-chips">${unpriced.map((u) => `<button type="button" class="tk-unp-chip" data-fill-model="${esc(u.norm)}" title="点击填入 ${esc(u.raw)}">${esc(u.raw)}</button>`).join('')}</div>` : ''}
+          ${customEntries.length ? `<div class="tk-cp-list">${customEntries.map(([k, v]) => `<div class="tk-cp-item"><span>${esc(k)}</span><b>$${v.input}/$${v.output}${v.cacheRead != null ? ' · $' + v.cacheRead : ''}</b><button type="button" class="tk-cp-del" data-del-price="${esc(k)}" title="删除">×</button></div>`).join('')}</div>` : ''}
         </div>`;
       }
 
@@ -586,6 +650,7 @@ window.IslandTokens = (() => {
         ${chart(p)}
         <div class="tk-legend">${legendItems.join('')}</div>
         ${costRowHtml}
+        ${ratePanelHtml}
       </div>`;
     }
 
@@ -874,7 +939,7 @@ window.IslandTokens = (() => {
         });
       }
       if (!entries.length) return null;
-      const merged = pricing.mergeSourcePeriods(entries, days, { excluded: allExcluded });
+      const merged = pricing.mergeSourcePeriods(entries, days, { excluded: allExcluded, customPrices });
       return { ...merged, readAt: latestReadAt || Date.now(), partial: anyPartial, skipped };
     }
 
@@ -1009,6 +1074,21 @@ window.IslandTokens = (() => {
       const winButtons = period.windows.map((w) =>
         `<button data-trend-win="${esc(w.id)}" aria-pressed="${w.id === win.id}">${esc(w.title)}</button>`
       ).join('');
+      const accButtons = Array.isArray(data.accounts) && data.accounts.length > 1
+        ? `<div class="tk-filters tk-trend-accs" role="group" aria-label="切换账号">${data.accounts.map((a) =>
+            `<button type="button" class="tk-chip" data-trend-slot="${a.slot}" aria-pressed="${(data.selectedSlot || 0) === a.slot}">${esc(a.name)} <em>${a.sampleCount}</em></button>`
+          ).join('')}</div>`
+        : '';
+
+      const eta = win.eta;
+      let etaNoteHtml = '';
+      if (eta) {
+        const min = Math.max(1, Math.round(eta.etaMs / 60_000));
+        const dur = min < 60 ? `${min} 分钟` : (min < 1440 ? `${Math.floor(min / 60)} 时 ${min % 60} 分` : `${Math.floor(min / 1440)} 天`);
+        etaNoteHtml = eta.willExhaustBeforeReset
+          ? `<div class="tk-eta-pill is-warn">按当前速度（${eta.ratePerHour}%/时）预计 <b>${dur}</b> 后耗尽（早于重置）</div>`
+          : `<div class="tk-eta-pill is-ok">当前速度 ${eta.ratePerHour}%/时 · 预计重置前充足</div>`;
+      }
 
       const heroNum = useBurn ? exact.format(win.totalBurned) + '%' : (win.latestUsed != null ? exact.format(win.latestUsed) + '%' : '0%');
       const heroUnit = useBurn ? `${win.title} 累计消耗` : `${win.title} 当前已用`;
@@ -1031,6 +1111,7 @@ window.IslandTokens = (() => {
         </div>
         <div class="tk-chart metric-trend" role="img" aria-label="百分比消耗趋势图">${bars.join('')}</div>
         <div class="tk-axis" aria-hidden="true">${axis.join('')}</div>
+        ${etaNoteHtml}
         <div class="tk-trend-note">被动记录概览页轮询百分比 · 不增加 Google 请求 · 官方未提供网页端 Token 明细</div>
       </div>`;
 
@@ -1050,7 +1131,7 @@ window.IslandTokens = (() => {
           </div>`
         : `<div class="tk-trend-card tk-trend-hint">已记录 ${data.sampleCount} 条基准快照（始于 ${data.firstAt ? esc(time.format(data.firstAt)) : '刚刚'}），后续每次概览刷新检测到百分比变化时会自动绘制消耗曲线。</div>`;
 
-      panel.innerHTML = sourceTabsHtml() + heroHtml + liveCardsHtml + changesHtml;
+      panel.innerHTML = sourceTabsHtml() + accButtons + heroHtml + liveCardsHtml + changesHtml;
       status.textContent = '记录于 ' + time.format(data.lastAt || data.readAt || now);
     }
 
@@ -1137,7 +1218,7 @@ window.IslandTokens = (() => {
     async function fetchSingleSource(srcId) {
       const meta = sourceMeta(srcId);
       if (meta.isTrend && window.islandAPI.getQuotaTrend) {
-        return window.islandAPI.getQuotaTrend(meta.providerId);
+        return window.islandAPI.getQuotaTrend(meta.providerId, trendSlot);
       }
       if (srcId === 'magpie' || !window.islandAPI.getLocalTokens) {
         return window.islandAPI.getMagpieUsage();
@@ -1248,6 +1329,101 @@ window.IslandTokens = (() => {
         currency = currency === 'USD' ? 'CNY' : 'USD';
         try { window.localStorage?.setItem('ai-usage-island.currency', currency); } catch { /* ignore */ }
         render(false);
+        return;
+      }
+
+      if (e.target.closest('#tk-rate-btn')) {
+        ratePanelOpen = !ratePanelOpen;
+        render(false);
+        return;
+      }
+
+      if (e.target.closest('#tk-fx-save')) {
+        const val = Number(byId('tk-fx-input')?.value);
+        if (Number.isFinite(val) && val > 0 && val < 100) {
+          cnyPerUsd = Math.round(val * 100) / 100;
+          savePricingPrefs();
+          render(false);
+        }
+        return;
+      }
+
+      const fillBtn = e.target.closest('[data-fill-model]');
+      if (fillBtn) {
+        const inp = byId('tk-cp-model');
+        if (inp) { inp.value = fillBtn.dataset.fillModel || ''; inp.focus(); }
+        return;
+      }
+
+      if (e.target.closest('#tk-cp-add')) {
+        const raw = (byId('tk-cp-model')?.value || '').trim();
+        const norm = pricing ? pricing.normalizeModelId(raw) : raw.toLowerCase();
+        const input = Number(byId('tk-cp-in')?.value);
+        const output = Number(byId('tk-cp-out')?.value);
+        const crRaw = byId('tk-cp-cr')?.value;
+        if (norm && Number.isFinite(input) && input >= 0 && Number.isFinite(output) && output >= 0) {
+          const cacheRead = crRaw !== '' && Number.isFinite(Number(crRaw)) && Number(crRaw) >= 0 ? Number(crRaw) : input;
+          customPrices = { ...customPrices, [norm]: { input, output, cacheRead } };
+          savePricingPrefs();
+          render(false);
+        }
+        return;
+      }
+
+      const delBtn = e.target.closest('[data-del-price]');
+      if (delBtn) {
+        const k = delBtn.dataset.delPrice;
+        if (k && Object.prototype.hasOwnProperty.call(customPrices, k)) {
+          const next = { ...customPrices };
+          delete next[k];
+          customPrices = next;
+          savePricingPrefs();
+          render(false);
+        }
+        return;
+      }
+
+      if (e.target.closest('#tk-export-md')) {
+        const allMerged = source === 'all' ? currentAllMerged() : null;
+        const p = allMerged ? allMerged.period : currentPeriod();
+        if (p && pricing?.buildMarkdownReport) {
+          const costEst = allMerged ? allMerged.cost : pricing.estimatePeriodCost(p, pricingOpts());
+          const dLabel = days === 1 ? '今天' : (days === 0 ? '全部累计' : `近 ${days} 天`);
+          const md = pricing.buildMarkdownReport(p, costEst, { sourceLabel: sourceMeta().label, daysLabel: dLabel, currency, cnyPerUsd });
+          window.islandAPI.copyText?.(md);
+          const btn = byId('tk-export-md');
+          if (btn) { btn.textContent = '已复制✓'; setTimeout(() => { if (byId('tk-export-md')) byId('tk-export-md').textContent = '日报'; }, 1400); }
+        }
+        return;
+      }
+
+      if (e.target.closest('#tk-export-csv')) {
+        const allMerged = source === 'all' ? currentAllMerged() : null;
+        const p = allMerged ? allMerged.period : currentPeriod();
+        if (p && pricing?.buildCsvReport) {
+          const costEst = allMerged ? allMerged.cost : pricing.estimatePeriodCost(p, pricingOpts());
+          const csv = pricing.buildCsvReport(p, costEst, { sourceLabel: sourceMeta().label, currency, cnyPerUsd });
+          const dTag = days === 0 ? 'all-time' : `${days}d`;
+          const fname = `ai-usage-${source}-${dTag}.csv`;
+          if (window.islandAPI.saveExport) {
+            window.islandAPI.saveExport({ defaultName: fname, content: csv, ext: 'csv' }).then((res) => {
+              const btn = byId('tk-export-csv');
+              if (res?.ok && btn) { btn.textContent = '已导出✓'; setTimeout(() => { if (byId('tk-export-csv')) byId('tk-export-csv').textContent = 'CSV'; }, 1400); }
+            });
+          } else {
+            window.islandAPI.copyText?.(csv);
+          }
+        }
+        return;
+      }
+
+      const trendSlotBtn = e.target.closest('[data-trend-slot]');
+      if (trendSlotBtn) {
+        const nextSlot = Number(trendSlotBtn.dataset.trendSlot);
+        if (Number.isInteger(nextSlot) && nextSlot !== trendSlot) {
+          trendSlot = nextSlot;
+          refresh(source);
+        }
         return;
       }
 

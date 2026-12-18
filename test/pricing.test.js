@@ -114,4 +114,31 @@ describe('Official API pricing estimator', () => {
     assert.equal(Number(onlyAgy.cost.totalUsd.toFixed(4)), 6.0);
     assert.equal(onlyAgy.sources.find((s) => s.id === 'codex').included, false);
   });
+
+  it('supports custom price overrides, dynamic CNY rate, and Markdown/CSV exports with formula safety', () => {
+    const customPrices = {
+      'gemini-helium': { input: 2.0, output: 10.0, cacheRead: 0.2 },
+    };
+    const r = pricing.resolveModelPrice('Gemini Helium (High)', Date.now(), customPrices);
+    assert.ok(r);
+    assert.equal(r.custom, true);
+    assert.equal(r.input, 2.0);
+    assert.equal(pricing.formatCost(1, 'CNY', 7.5), '¥7.50');
+
+    const period = {
+      input: 500_000, output: 100_000, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 3,
+      models: [{ provider: 'antigravity', model: 'Gemini Helium (High)', input: 500_000, output: 100_000, cacheRead: 0, cacheWrite: 0, reasoning: 0, calls: 3, _sourceLabel: 'Antigravity' }],
+    };
+    const cost = pricing.estimatePeriodCost(period, { customPrices });
+    assert.equal(Number(cost.totalUsd.toFixed(4)), 2.0);
+
+    const md = pricing.buildMarkdownReport(period, cost, { sourceLabel: '全部汇总', daysLabel: '今天', currency: 'CNY', cnyPerUsd: 7.5 });
+    assert.match(md, /Gemini Helium \(High\)/);
+    assert.match(md, /¥15\.0/);
+
+    const csv = pricing.buildCsvReport({
+      models: [{ provider: 'x', model: '=SUM(A1)', input: 1, output: 2, calls: 1 }],
+    }, { byModel: new Map() });
+    assert.match(csv, /'=SUM\(A1\)/);
+  });
 });

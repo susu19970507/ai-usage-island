@@ -131,6 +131,25 @@ describe('Refresh lifetime', () => {
     assert.equal(calls, 3);
     assert.equal(state().snapshot.ok, true);
   });
+
+  it('supports custom alert threshold and emits reset recovery alert after window drops', async t => {
+    let pct = 72;
+    let resetAt = '2026-12-19T08:00:00Z';
+    const { scheduler, alerts } = setup(t, () => ({
+      ok: true,
+      windows: [{ id: 'w5', title: '5 小时', usedPercent: pct, resetsAt: resetAt }],
+    }));
+    scheduler.updateConfig({ ...scheduler.config, alertThresholdPercent: 70, notifyOnReset: true });
+    await scheduler.refreshAccount(account.id);
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].kind, 'threshold');
+
+    pct = 0;
+    resetAt = '2026-12-19T13:00:00Z';
+    await scheduler.refreshAccount(account.id);
+    assert.equal(alerts.length, 2);
+    assert.equal(alerts[1].kind, 'reset');
+  });
 });
 
 describe('StatusLine and live countdowns', () => {

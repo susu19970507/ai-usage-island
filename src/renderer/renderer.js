@@ -19,9 +19,11 @@ const settingsDrawer = document.getElementById('settings-drawer');
 const segCols = document.getElementById('seg-cols');
 const segDensity = document.getElementById('seg-density');
 const segInterval = document.getElementById('seg-interval');
+const segThreshold = document.getElementById('seg-threshold');
 const swAutohide = document.getElementById('sw-autohide');
 const swGameDnd = document.getElementById('sw-gamednd');
 const swAutostart = document.getElementById('sw-autostart');
+const swResetNotify = document.getElementById('sw-reset-notify');
 const pluginListEl = document.getElementById('plugin-list');
 const pluginErrorsEl = document.getElementById('plugin-errors');
 const btnManageAccounts = document.getElementById('btn-manage-accounts');
@@ -67,6 +69,7 @@ let settingsOpen = false;
 let alertTimer = null;
 let dragCardId = null;
 let magpieLive = null;
+let etaMap = {};
 let compactHadLive = false;
 const autoRefreshedResets = new Set();
 let cardKey = '';
@@ -351,6 +354,10 @@ function renderCard(p) {
           : (staticSub ? `<span class="win-reset">${escapeHtml(staticSub)}</span>` : '');
         const label = amountOnly ? '剩余 ' + w.remainingAmount : formatPercent(w.usedPercent);
         const exhausted = w.usedPercent >= 99.5;
+        const winEta = !amountOnly && !exhausted ? etaMap[p.id]?.[w.id] : null;
+        const etaHtml = winEta && winEta.willExhaustBeforeReset
+          ? `<div class="win-eta" title="按当前消耗速度（${winEta.ratePerHour}%/时）预计早于重置时间耗尽">预计 ${formatEtaDuration(winEta.etaMs)}后用完 · ${winEta.ratePerHour}%/时</div>`
+          : '';
         return `
           <div class="win-row ${exhausted ? 'is-exhausted' : ''}">
             <div class="win-meta">
@@ -363,6 +370,7 @@ function renderCard(p) {
             ${amountOnly ? '' : `<div class="bar-track">
               <div class="bar-fill tone-${tone}" style="width:${barWidth}%"></div>
             </div>`}
+            ${etaHtml}
           </div>
         `;
       });
@@ -504,9 +512,17 @@ function renderSettings() {
     btn.classList.toggle('active', Number(btn.dataset.sec) === sec);
   });
 
+  const thr = Number(state.config.alertThresholdPercent) || 85;
+  if (segThreshold) {
+    segThreshold.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.thr) === thr);
+    });
+  }
+
   swAutohide.classList.toggle('on', Boolean(state.config.autoHide));
   swGameDnd.classList.toggle('on', state.config.gameAutoDnd !== false);
   swAutostart.classList.toggle('on', Boolean(state.config.autoStart));
+  if (swResetNotify) swResetNotify.classList.toggle('on', state.config.notifyOnReset !== false);
 
   pluginListEl.innerHTML = state.providers
     .map((p) => `
@@ -618,10 +634,19 @@ segInterval.addEventListener('click', (e) => {
   const btn = e.target.closest('.seg-btn');
   if (btn) window.islandAPI.updateConfig({ refreshIntervalSec: Number(btn.dataset.sec) });
 });
+if (segThreshold) {
+  segThreshold.addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (btn) window.islandAPI.updateConfig({ alertThresholdPercent: Number(btn.dataset.thr) });
+  });
+}
 
 swAutohide.addEventListener('click', () => window.islandAPI.updateConfig({ autoHide: !state.config.autoHide }));
 swGameDnd.addEventListener('click', () => window.islandAPI.updateConfig({ gameAutoDnd: !(state.config.gameAutoDnd !== false) }));
 swAutostart.addEventListener('click', () => window.islandAPI.updateConfig({ autoStart: !state.config.autoStart }));
+if (swResetNotify) {
+  swResetNotify.addEventListener('click', () => window.islandAPI.updateConfig({ notifyOnReset: !(state.config.notifyOnReset !== false) }));
+}
 
 btnOpenPlugins.addEventListener('click', () => window.islandAPI.openPluginsDir());
 btnReloadPlugins.addEventListener('click', async () => {
@@ -731,6 +756,32 @@ islandEl.addEventListener('transitionend', (event) => {
 // Smooth 1-second in-place countdown tick (no DOM rebuilds)
 setInterval(tickLiveCountdowns, 1000);
 
+function formatEtaDuration(ms) {
+  const min = Math.max(1, Math.round(ms / 60_000));
+  if (min < 60) return min + '分';
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  if (h < 24) return h + '时' + (m ? m + '分' : '');
+  const d = Math.floor(h / 24);
+  return d + '天' + (h % 24 ? (h % 24) + '时' : '');
+}
+
+let etaFetchInFlight = false;
+function refreshEtaMap() {
+  if (!window.islandAPI.getEtaMap || etaFetchInFlight) return;
+  etaFetchInFlight = true;
+  window.islandAPI.getEtaMap().then((next) => {
+    if (next && typeof next === 'object') {
+      const prev = JSON.stringify(etaMap);
+      etaMap = next;
+      if (JSON.stringify(next) !== prev && state.mode === 'expanded' && !tokenView.active()) {
+        cardKey = '';
+        renderCardsArea();
+      }
+    }
+  }).catch(() => {}).finally(() => { etaFetchInFlight = false; });
+}
+
 window.islandAPI.onUsageUpdate((payload) => {
   state.providers = payload.providers || [];
   state.pluginErrors = payload.pluginErrors || [];
@@ -738,6 +789,7 @@ window.islandAPI.onUsageUpdate((payload) => {
   state.config = { ...state.config, ...(payload.config || {}) };
   state.updatedAt = payload.updatedAt || state.updatedAt;
   renderAll();
+  refreshEtaMap();
   tokenView.onProvidersUpdate?.();
 });
 
@@ -755,7 +807,11 @@ window.islandAPI.onModeChange(({ mode }) => {
 });
 
 window.islandAPI.onAlert((alert) => {
-  alertPillEl.textContent = `${alert.providerName} ${Math.round(alert.usedPercent)}%`;
+  const isReset = alert.kind === 'reset';
+  alertPillEl.classList.toggle('is-ok', isReset);
+  alertPillEl.textContent = isReset
+    ? `${alert.providerName}${alert.windowTitle ? ' · ' + alert.windowTitle : ''} 已重置，可继续使用`
+    : `${alert.providerName}${alert.windowTitle ? ' · ' + alert.windowTitle : ''} 已用 ${Math.round(alert.usedPercent)}%`;
   alertPillEl.classList.remove('hidden');
   clearTimeout(alertTimer);
   alertTimer = setTimeout(() => alertPillEl.classList.add('hidden'), 12_000);
@@ -775,4 +831,5 @@ window.islandAPI.getInitialState().then((initial) => {
   state = { ...state, ...initial };
   tokenView.setVisible(state.mode === 'expanded');
   renderAll();
+  refreshEtaMap();
 });

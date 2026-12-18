@@ -46,7 +46,8 @@ npm start
 - **多来源汇总总账与隔离统计**　Token 页默认展示 **全部汇总** 总账，跨渠道合并 Magpie 网关、Codex 本机、Antigravity 与已检测到的 CLI（Claude Code / Gemini CLI / OpenCode）总 Token、总官方 API 预估费用和缓存总节省；每个来源的推理计费口径各自精确计算，并支持点击渠道卡片勾选或排除任意来源以防代理重复计数，也可随时切到单个来源独立查看。
 - **Gemini 百分比消耗趋势**　针对不提供网页端 Token 明细的 **Gemini Pro**，启用后会在 Token 页自动显示 **Gemini 趋势** 标签，纯被动记录概览页本来已拉取的 5 小时 / 每周百分比（存于本机 `~/.ai-usage-island/quota-history.json`，零额外网络请求），支持跨重置累计消耗、按小时/按天趋势图与近期变动记录。
 - **用量与性能**　按本地自然日统计，包含今天。总量为输入加输出，缓存读写和推理 Token 单列展示，同时计算缓存命中率、均耗、平均首字延迟（TTFT）和输出速率（t/s）。模型旁的百分比表示该模型在所选时段的 Token 占比。
-- **官方 API 价格预估**　内置各主流模型（OpenAI / Codex、Google Gemini 4、Anthropic Claude 5.5、DeepSeek、GLM、Kimi、MiniMax、Qwen 等）的官方标准 API 单价表，自动按输入、输出（Antigravity 自动合并单独计数的推理 Token）、缓存读取/写入分别估算当前时段和单模型的等效 API 费用及缓存节省金额；支持点击一键切换 **USD / CNY** 与按「费用」排序。结果仅作 API 标准价参考，不代表订阅实际扣费；未公开定价的模型不会伪造价格。
+- **官方 API 价格预估与自定义费率/导出**　内置各主流模型（OpenAI / Codex、Google Gemini 4、Anthropic Claude 5.5、DeepSeek、GLM、Kimi、MiniMax、Qwen 等）的官方标准 API 单价表，自动按输入、输出（Antigravity / Gemini CLI / OpenCode 自动合并单独计数的推理 Token）、缓存读取/写入分别估算等效 API 费用及缓存节省金额；支持点击一键切换 **USD / CNY**、按「费用」排序、自定义汇率与模型单价，以及一键**复制 Markdown 日报** / **导出 CSV 账单**。结果仅作 API 标准价参考，不代表订阅实际扣费；未公开定价的模型不会伪造价格。
+- **额度耗尽预测（ETA）与提醒**　基于本机被动历史斜率预测当前窗口是否会早于重置时间耗尽，并支持在快捷设置中自定义预警阈值（`70% / 80% / 85% / 90%`）及开启窗口重置恢复提醒。
 - **实时活跃模型与速率**　通过只读方式监听本机 `usage.jsonl` 尾部增量（仅读取末尾 64 KiB），每轮调用落盘后秒级刷新 Token 页顶部的活跃模型、本轮/近 1 分钟输出速率（自动过滤单包极短突发）与首字延迟；活跃期间也会在常驻胶囊左侧显示脉冲速率，空闲 45 秒后自动回退。
 - **额度**　来自最近的额度快照，切换统计时段不会改变额度。按服务商和账号匹配，共享额度可能出现在多个模型下，不能相加。一个模型使用多个账号时，点开可分别查看。超过 1 小时的记录标为旧快照，未匹配时显示「未报告额度」。
 - **本机目录**　默认读取 `~/.config/magpie`（支持 `XDG_CONFIG_HOME`）内的 `usage.jsonl` 和可选的 `quotas.json`。自定义安装可设置环境变量 `MAGPIE_DIR`，或在项目根目录新建 `magpie.local.json`，内容如 `{"directory":"D:/Magpie/config/magpie"}`。环境变量优先，本机配置文件已加入 Git 忽略列表。

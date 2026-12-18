@@ -153,4 +153,44 @@ describe('Passive local quota history recorder', () => {
     assert.equal(trend.sampleCount, 1);
     assert.equal(trend.periods[0].windows[0].resets, 0);
   });
+
+  it('estimates depletion ETA accurately and compares against window reset time', () => {
+    const base = new Date(2026, 11, 18, 12, 0, 0).getTime();
+    const resetsAt = new Date(base + 3 * 3600_000).toISOString();
+    const points = [
+      { ts: base, w: [{ id: 'gemini-5h', title: '5 小时', used: 20, resetsAt }] },
+      { ts: base + 1800_000, w: [{ id: 'gemini-5h', title: '5 小时', used: 40, resetsAt }] },
+      { ts: base + 3600_000, w: [{ id: 'gemini-5h', title: '5 小时', used: 60, resetsAt }] },
+    ];
+    // Burn rate: 40% / hr, remaining 40% => 1h left (before 2h remaining until reset)
+    const summary = summarizeAccountPoints(points, base + 3600_000);
+    const eta = summary.periods[0].windows[0].eta;
+    assert.ok(eta);
+    assert.equal(eta.ratePerHour, 40);
+    assert.equal(Math.round(eta.etaMs / 60_000), 60);
+    assert.equal(eta.willExhaustBeforeReset, true);
+  });
+
+  it('supports switching between multiple enabled accounts in trend view', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'island-qhist-multi-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const store = createQuotaHistoryStore(path.join(dir, 'quota-history.json'));
+    t.after(() => store.stop());
+    const t0 = new Date(2026, 11, 18, 10, 0, 0).getTime();
+    const r = new Date(t0 + 4 * 3600_000).toISOString();
+    store.recordPayload({
+      providers: [
+        { id: 'g1', providerId: 'gemini', name: 'Gemini A', enabled: true, snapshot: { ok: true, updatedAt: new Date(t0).toISOString(), windows: [{ id: 'gemini-5h', title: '5 小时', usedPercent: 10, resetsAt: r }] } },
+        { id: 'g1', providerId: 'gemini', name: 'Gemini A', enabled: true, snapshot: { ok: true, updatedAt: new Date(t0 + 60_000).toISOString(), windows: [{ id: 'gemini-5h', title: '5 小时', usedPercent: 25, resetsAt: r }] } },
+        { id: 'g2', providerId: 'gemini', name: 'Gemini B', enabled: true, snapshot: { ok: true, updatedAt: new Date(t0).toISOString(), windows: [{ id: 'gemini-5h', title: '5 小时', usedPercent: 55, resetsAt: r }] } },
+      ],
+    }, t0 + 60_000);
+    const slot0 = store.getProviderTrend('gemini', t0 + 120_000, ['g1', 'g2'], 0);
+    const slot1 = store.getProviderTrend('gemini', t0 + 120_000, ['g1', 'g2'], 1);
+    assert.equal(slot0.accounts.length, 2);
+    assert.equal(slot0.selectedSlot, 0);
+    assert.equal(slot0.periods[0].windows[0].latestUsed, 25);
+    assert.equal(slot1.selectedSlot, 1);
+    assert.equal(slot1.periods[0].windows[0].latestUsed, 55);
+  });
 });

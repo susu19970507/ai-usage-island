@@ -88,6 +88,47 @@ function writeHistoryFileAtomic(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
+function estimateWindowEta(sortedPoints, windowId, latestUsed, latestResetsAt, now = Date.now()) {
+  if (typeof latestUsed !== 'number' || !Number.isFinite(latestUsed) || latestUsed >= 100 || latestUsed <= 0) {
+    return null;
+  }
+  const resetMs = latestResetsAt ? Date.parse(latestResetsAt) : null;
+  // Walk backwards through the current window (stop at reset or >6h gap or drop >= 5%).
+  const winPoints = [];
+  let prevUsed = null;
+  let prevTs = null;
+  for (let i = sortedPoints.length - 1; i >= 0; i--) {
+    const pt = sortedPoints[i];
+    const w = pt.w.find((x) => x.id === windowId);
+    if (!w) continue;
+    if (prevTs !== null) {
+      if (prevTs - pt.ts > 6 * 3600_000) break;
+      if (w.used - prevUsed >= 5) break; // crossed a reset boundary
+    }
+    if (pt.ts >= now - 6 * 3600_000) {
+      winPoints.push({ ts: pt.ts, used: w.used });
+    }
+    prevUsed = w.used;
+    prevTs = pt.ts;
+    if (winPoints.length >= 20) break;
+  }
+  if (winPoints.length < 2) return null;
+  const newest = winPoints[0];
+  const oldest = winPoints[winPoints.length - 1];
+  const dtHours = (newest.ts - oldest.ts) / 3600_000;
+  const dUsed = newest.used - oldest.used;
+  if (dtHours < 0.03 || dUsed < 0.5) return null;
+
+  const ratePerHour = Math.round((dUsed / dtHours) * 10) / 10;
+  const remaining = Math.max(0, 100 - latestUsed);
+  const etaHours = remaining / ratePerHour;
+  if (!Number.isFinite(etaHours) || etaHours <= 0 || etaHours > 24 * 30) return null;
+  const etaMs = Math.round(etaHours * 3600_000);
+  const etaAt = now + etaMs;
+  const willExhaustBeforeReset = Number.isFinite(resetMs) && resetMs > now ? etaAt < resetMs : null;
+  return { ratePerHour, etaMs, etaAt, willExhaustBeforeReset };
+}
+
 function summarizeAccountPoints(points, now = Date.now()) {
   const sorted = (Array.isArray(points) ? points : [])
     .filter((pt) => pt && Number.isFinite(pt.ts) && pt.ts <= now + 5000 && Array.isArray(pt.w))
@@ -168,6 +209,7 @@ function summarizeAccountPoints(points, now = Date.now()) {
         prev = w;
       }
 
+      const eta = estimateWindowEta(sorted, meta.id, latestUsed, latestResetsAt, now);
       windows.push({
         id: meta.id,
         title: meta.title,
@@ -177,6 +219,7 @@ function summarizeAccountPoints(points, now = Date.now()) {
         totalBurned,
         resets,
         samples: samplesInPeriod,
+        eta,
         series,
         changes: changes.slice(-20).reverse(),
       });
@@ -272,7 +315,7 @@ function createQuotaHistoryStore(filePath = DEFAULT_HISTORY_FILE) {
     return recorded;
   }
 
-  function getProviderTrend(providerId, now = Date.now(), activeAccountIds = null) {
+  function getProviderTrend(providerId, now = Date.now(), activeAccountIds = null, selectedSlot = 0) {
     const activeSet = Array.isArray(activeAccountIds) ? new Set(activeAccountIds) : null;
     const allMatched = Object.entries(state.accounts)
       .filter(([, entry]) => entry && entry.providerId === providerId && Array.isArray(entry.points) && entry.points.length > 0)
@@ -291,12 +334,13 @@ function createQuotaHistoryStore(filePath = DEFAULT_HISTORY_FILE) {
     const matched = activeMatched.length ? activeMatched : allMatched;
 
     if (!matched.length) {
-      return { ok: true, providerId, readAt: now, sampleCount: 0, firstAt: null, lastAt: null, accounts: [], periods: [] };
+      return { ok: true, providerId, readAt: now, sampleCount: 0, firstAt: null, lastAt: null, selectedSlot: 0, accounts: [], periods: [] };
     }
 
-    // Prefer the enabled account with the most samples.
+    // Prefer the enabled account with the most samples, assigning stable privacy-safe slot indices.
     matched.sort((a, b) => b.sampleCount - a.sampleCount);
-    const primary = matched[0];
+    const slotIdx = Number.isInteger(selectedSlot) && selectedSlot >= 0 && selectedSlot < matched.length ? selectedSlot : 0;
+    const primary = matched[slotIdx];
     return {
       ok: true,
       providerId,
@@ -304,9 +348,27 @@ function createQuotaHistoryStore(filePath = DEFAULT_HISTORY_FILE) {
       sampleCount: primary.sampleCount,
       firstAt: primary.firstAt,
       lastAt: primary.lastAt,
-      accounts: matched.map((a) => ({ name: a.name, sampleCount: a.sampleCount, periods: a.periods })),
+      selectedSlot: slotIdx,
+      accounts: matched.map((a, idx) => ({ slot: idx, name: a.name, sampleCount: a.sampleCount, periods: a.periods })),
       periods: primary.periods,
     };
+  }
+
+  function getEtaMap(now = Date.now()) {
+    const out = {};
+    for (const [id, entry] of Object.entries(state.accounts)) {
+      if (!entry || !Array.isArray(entry.points) || entry.points.length < 2) continue;
+      const recent = entry.points.slice(-24).sort((a, b) => a.ts - b.ts);
+      const last = recent[recent.length - 1];
+      if (!last || !Array.isArray(last.w)) continue;
+      const byWin = {};
+      for (const w of last.w) {
+        const eta = estimateWindowEta(recent, w.id, w.used, w.resetsAt, now);
+        if (eta) byWin[w.id] = eta;
+      }
+      if (Object.keys(byWin).length) out[id] = byWin;
+    }
+    return out;
   }
 
   function stop() {
@@ -317,6 +379,7 @@ function createQuotaHistoryStore(filePath = DEFAULT_HISTORY_FILE) {
     recordAccount,
     recordPayload,
     getProviderTrend,
+    getEtaMap,
     flush,
     stop,
   };
@@ -325,5 +388,6 @@ function createQuotaHistoryStore(filePath = DEFAULT_HISTORY_FILE) {
 module.exports = {
   createQuotaHistoryStore,
   summarizeAccountPoints,
+  estimateWindowEta,
   DEFAULT_HISTORY_FILE,
 };
