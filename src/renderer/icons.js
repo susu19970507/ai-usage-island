@@ -60,6 +60,7 @@
     traecn: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5h10M8 3.5v9"/><circle cx="8" cy="12.5" r="1" fill="currentColor" stroke="none"/></svg>`,
     mimo: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 11.5V4.8h5.4c1 0 1.6.6 1.6 1.6v5.1M6.3 7.5v4M12.6 4.8v6.7"/></svg>`,
     newapi: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2L13.2 5v6L8 13.8 2.8 11V5L8 2.2z"/><path d="M8 8v5.8M8 8l5.2-3M8 8L2.8 5"/></svg>`,
+    'reset-radar': mark('<circle cx="10" cy="10" r="7.2"/><circle cx="10" cy="10" r="3.6" opacity=".6"/><path d="M10 10l5-5"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/>'),
   };
 
   function hexToRgb(hex) {

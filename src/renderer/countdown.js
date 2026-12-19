@@ -75,7 +75,7 @@
   function findNearestReset(providers, nowMs = Date.now()) {
     let best = null;
     for (const p of providers) {
-      if (!p.enabled || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
+      if (!p.enabled || p.metricType === 'forecast' || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
       for (const w of p.snapshot.windows) {
         const ts = Date.parse(w.resetsAt);
         if (!Number.isFinite(ts) || ts <= nowMs || (best && best.ts <= ts)) continue;

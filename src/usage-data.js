@@ -20,7 +20,7 @@ function usagePreview(snapshot) {
   }
   if (Array.isArray(snapshot.windows)) {
     out.windows = snapshot.windows.map(w => fields(w, [
-      'id', 'title', 'usedPercent', 'remainingAmount', 'resetsAt', 'windowMinutes', 'subtitle', 'resetDescription',
+      'id', 'title', 'usedPercent', 'remainingAmount', 'resetsAt', 'windowMinutes', 'subtitle', 'resetDescription', 'valueLabel', 'tone',
     ]));
   }
   if (Array.isArray(snapshot.modelGroups)) {

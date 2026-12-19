@@ -140,7 +140,7 @@ function renderCatalog() {
       const cnt = countByProvider.get(p.id) || 0;
       const methods = { cookie: 'cURL', 'api-key': 'API Key', local: '本地', auto: '自动' };
       const modeTag = p.authModes.map(m => methods[m.id] || m.label).join(' / ');
-      const metricTag = p.metricType === 'balance' ? '余额' : p.metricType === 'hybrid' ? '额度与余额' : '周期额度';
+      const metricTag = p.metricType === 'balance' ? '余额' : p.metricType === 'hybrid' ? '额度与余额' : p.metricType === 'forecast' ? '预测雷达' : '周期额度';
       const pRgb = hexToRgb(p.accent);
       const iconHtml = renderIconHtml(p.id, p.shortName, p.accent, 'badge-sm');
       return `

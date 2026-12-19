@@ -186,6 +186,10 @@ svg, .dot { flex: none; }
   margin-top: 4px; font-size: 10px; font-weight: 560; color: var(--warn);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+.win-forecast-sub {
+  margin-top: 2px; font-size: 10.5px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .island-footer { flex: none; color: var(--muted); font-size: 11px; padding: 9px 20px 12px; }
 .footer-right { gap: 10px; }
 .hotkey-hint { padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); font-size: 10px; }

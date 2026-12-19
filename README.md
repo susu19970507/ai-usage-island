@@ -127,7 +127,7 @@ npm run autostart:fast:off  # 取消计划任务
 - 迁移旧版 Gemini Cookie 时，应用会回读加密副本，确认一致后才删除 `gemini-cookie.txt`。若两份内容不同，会保留原件并提示核对。请勿分享凭据文件、完整配置目录或带登录信息的 cURL。
 - 若托盘提示文件格式异常，请先备份数据目录，修复提示中的文件或从备份恢复，再重新启动应用。应用会保留无法读取的原文件。
 - 连接测试仅返回验证结果和用量摘要。用量缓存会清理旧版 Codex 邮箱字段。Antigravity 本地快照按采集时间显示，超过一个刷新周期或额度已重置时标记为缓存。
-- 自定义插件会在本机执行。只安装可信来源的插件，可参考[插件示例](./plugins/example.plugin.js.template)。
+- 自定义插件会在本机执行。只安装可信来源的插件，可参考[插件示例](./plugins/example.plugin.js.template)，或将内置示例插件 [reset-radar.plugin.js](./plugins/reset-radar.plugin.js) 复制到 `%USERPROFILE%\.ai-usage-island\plugins\reset-radar.js` 启用「AI 重置雷达」（基于公开新闻 RSS 与官方故障页预测下一次全局/福利重置窗口）。
 
 ## 许可证
 

@@ -538,9 +538,11 @@ function computeToneAndTooltip(payload) {
       if (snap.balance?.short) parts.push(snap.balance.short);
       if (Array.isArray(snap.windows) && snap.windows.length > 0) {
         for (const w of snap.windows.slice(0, 2)) {
-          if (w.usedPercent > maxUsed) maxUsed = w.usedPercent;
-          const usage = Number.isFinite(w.usedPercent) ? Math.round(w.usedPercent) + '%' : '余 ' + w.remainingAmount;
-          parts.push(`${w.title} ${usage}`);
+          if (typeof w.usedPercent === 'number' && w.usedPercent > maxUsed) maxUsed = w.usedPercent;
+          const usage = Number.isFinite(w.usedPercent)
+            ? Math.round(w.usedPercent) + '%'
+            : (w.valueLabel || (Number.isFinite(w.remainingAmount) ? '余 ' + w.remainingAmount : ''));
+          if (usage) parts.push(`${w.title} ${usage}`);
         }
       }
       lines.push(`${p.name}: ${parts.join(' · ') || '在线'}`);

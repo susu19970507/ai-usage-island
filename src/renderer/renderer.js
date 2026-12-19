@@ -112,7 +112,7 @@ function tickLiveCountdowns() {
   const now = Date.now();
   // Use account data even when a window is omitted by the minimal layout.
   for (const p of state.providers) {
-    if (!p.enabled || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
+    if (!p.enabled || p.metricType === 'forecast' || !p.snapshot?.ok || !Array.isArray(p.snapshot.windows)) continue;
     let due = false;
     for (const w of p.snapshot.windows) {
       if (!w.resetsAt || !(Date.parse(w.resetsAt) <= now)) continue;
@@ -265,6 +265,11 @@ function renderCompact() {
       tone = 'balance';
       text = '余 ' + p.snapshot.windows[0].remainingAmount;
       indicator = glyph('wallet');
+    } else if (p.snapshot?.ok && p.snapshot.windows?.[0]?.valueLabel) {
+      tone = ['ok', 'warn', 'danger', 'balance', 'muted'].includes(p.snapshot.windows[0].tone)
+        ? p.snapshot.windows[0].tone : 'balance';
+      text = p.snapshot.windows[0].valueLabel;
+      indicator = glyph('clock');
     } else if (balShort) {
       tone = 'balance';
       text = balShort;
@@ -344,19 +349,25 @@ function renderCard(p) {
     const shownWins = density === 'minimal' ? wins.slice(0, 1) : wins;
     if (shownWins.length > 0) {
       const rows = shownWins.map((w) => {
-        const tone = toneForUsed(w.usedPercent);
-        const cd = w.resetsAt ? formatLiveCountdown(w.resetsAt) : null;
-        const staticSub = !cd ? (w.subtitle || w.resetDescription || '') : '';
         const amountOnly = !Number.isFinite(w.usedPercent) && Number.isFinite(w.remainingAmount);
-        const barWidth = amountOnly ? 0 : Math.max(0, Math.min(100, displayPercent(w.usedPercent)));
+        const forecastOnly = !Number.isFinite(w.usedPercent) && !amountOnly && Boolean(w.valueLabel);
+        const tone = forecastOnly
+          ? (['ok', 'warn', 'danger', 'balance', 'muted'].includes(w.tone) ? w.tone : 'balance')
+          : toneForUsed(w.usedPercent);
+        const cd = w.resetsAt ? formatLiveCountdown(w.resetsAt) : null;
+        const staticSub = !cd ? (w.resetDescription || (forecastOnly ? '' : w.subtitle) || '') : '';
+        const barWidth = amountOnly || forecastOnly ? 0 : Math.max(0, Math.min(100, displayPercent(w.usedPercent)));
         const resetHtml = cd
           ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}">${glyph('clock')}<span class="cd-text">${escapeHtml(cd.text)}</span></span>`
-          : (staticSub ? `<span class="win-reset">${escapeHtml(staticSub)}</span>` : '');
-        const label = amountOnly ? '剩余 ' + w.remainingAmount : formatPercent(w.usedPercent);
-        const exhausted = w.usedPercent >= 99.5;
-        const winEta = !amountOnly && !exhausted ? etaMap[p.id]?.[w.id] : null;
+          : (staticSub ? `<span class="win-reset" title="${escapeHtml(staticSub)}">${escapeHtml(staticSub)}</span>` : '');
+        const label = amountOnly ? '剩余 ' + w.remainingAmount : (forecastOnly ? w.valueLabel : formatPercent(w.usedPercent));
+        const exhausted = !forecastOnly && w.usedPercent >= 99.5;
+        const winEta = !amountOnly && !forecastOnly && !exhausted ? etaMap[p.id]?.[w.id] : null;
         const etaHtml = winEta && winEta.willExhaustBeforeReset
           ? `<div class="win-eta" title="按当前消耗速度（${winEta.ratePerHour}%/时）预计早于重置时间耗尽">预计 ${formatEtaDuration(winEta.etaMs)}后用完 · ${winEta.ratePerHour}%/时</div>`
+          : '';
+        const forecastSubHtml = forecastOnly && density !== 'minimal' && w.subtitle
+          ? `<div class="win-forecast-sub" title="${escapeHtml(w.subtitle)}">${escapeHtml(w.subtitle)}</div>`
           : '';
         return `
           <div class="win-row ${exhausted ? 'is-exhausted' : ''}">
@@ -367,10 +378,11 @@ function renderCard(p) {
                 <span class="win-pct tone-${tone}">${escapeHtml(label)}</span>
               </span>
             </div>
-            ${amountOnly ? '' : `<div class="bar-track">
+            ${amountOnly || forecastOnly ? '' : `<div class="bar-track">
               <div class="bar-fill tone-${tone}" style="width:${barWidth}%"></div>
             </div>`}
             ${etaHtml}
+            ${forecastSubHtml}
           </div>
         `;
       });
