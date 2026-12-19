@@ -4,6 +4,11 @@ const islandEl = document.getElementById('island');
 const compactBarEl = document.getElementById('compact-bar');
 const expandedView = islandEl.querySelector('.view-expanded');
 const cardsEl = document.getElementById('cards');
+const radarViewEl = document.getElementById('radar-view');
+const radarFooterEl = document.getElementById('radar-footer');
+const overviewFooterEl = document.getElementById('overview-footer');
+const btnOverview = document.getElementById('btn-overview');
+const btnRadar = document.getElementById('btn-radar');
 const footerUpdatedEl = document.getElementById('footer-updated');
 const alertPillEl = document.getElementById('alert-pill');
 
@@ -66,6 +71,7 @@ let state = {
 };
 
 let settingsOpen = false;
+let radarOpen = false;
 let alertTimer = null;
 let dragCardId = null;
 let magpieLive = null;
@@ -74,6 +80,7 @@ let compactHadLive = false;
 let enterAnimTimer = null;
 const autoRefreshedResets = new Set();
 let cardKey = '';
+let radarKey = '';
 
 const { formatLiveCountdown, formatRelativeTime, findNearestReset } = window.IslandCountdown;
 const { hexToRgb, renderIconHtml, renderMiniRing, glyph } = window.IslandIcons;
@@ -217,7 +224,7 @@ function renderCompact() {
   const lay = state.config.layout || {};
   const maxItems = lay.compactMaxItems || 3;
   const showBal = lay.showBalanceInCompact !== false;
-  let enabled = state.providers.filter((p) => p.enabled);
+  let enabled = state.providers.filter((p) => p.enabled && (p.metricType !== 'forecast' || p.pinned));
 
   if (!showBal) {
     enabled = enabled.filter((p) => p.metricType !== 'balance');
@@ -460,9 +467,60 @@ function renderCard(p) {
   `;
 }
 
+function renderRadarArea() {
+  if (!radarViewEl || !btnRadar) return;
+  const forecasts = state.providers.filter((p) => p.enabled && p.metricType === 'forecast');
+  btnRadar.hidden = forecasts.length === 0;
+  if (forecasts.length === 0 && radarOpen) setRadarOpen(false);
+  const density = state.config.layout?.density || 'normal';
+  const key = JSON.stringify([forecasts, density]);
+  if (key === radarKey) return;
+  radarKey = key;
+  radarViewEl.innerHTML = forecasts.length
+    ? forecasts.map(renderCard).join('')
+    : '<div class="card empty-card"><span>暂无启用的预测雷达插件</span></div>';
+}
+
+function setRadarOpen(show) {
+  if (!radarViewEl || !btnRadar) return;
+  if (show) {
+    settingsOpen = false;
+    renderSettings();
+    if (tokenView.active()) tokenView.close();
+    radarOpen = true;
+    cardsEl.hidden = true;
+    if (overviewFooterEl) overviewFooterEl.hidden = true;
+    radarViewEl.hidden = false;
+    if (radarFooterEl) radarFooterEl.hidden = false;
+    expandedView.classList.remove('token-mode');
+    expandedView.classList.add('radar-mode');
+    if (btnOverview) btnOverview.setAttribute('aria-pressed', 'false');
+    btnRadar.setAttribute('aria-pressed', 'true');
+    btnRefresh.title = '刷新 AI 重置雷达';
+    btnRefresh.classList.toggle('spinning', state.providers.some((p) => p.enabled && p.metricType === 'forecast' && p.loading));
+    reportIslandRect();
+    return;
+  }
+  if (!radarOpen) return;
+  radarOpen = false;
+  radarViewEl.hidden = true;
+  if (radarFooterEl) radarFooterEl.hidden = true;
+  expandedView.classList.remove('radar-mode');
+  btnRadar.setAttribute('aria-pressed', 'false');
+  if (!tokenView.active()) {
+    cardsEl.hidden = false;
+    if (overviewFooterEl) overviewFooterEl.hidden = false;
+    if (btnOverview) btnOverview.setAttribute('aria-pressed', 'true');
+    btnRefresh.title = '刷新全部';
+    btnRefresh.classList.toggle('spinning', state.providers.some((p) => p.enabled && p.metricType !== 'forecast' && p.loading));
+  }
+  reportIslandRect();
+}
+
 function renderCardsArea() {
+  renderRadarArea();
   if (dragCardId) return;
-  const enabled = state.providers.filter((p) => p.enabled);
+  const enabled = state.providers.filter((p) => p.enabled && p.metricType !== 'forecast');
   const { groupByCategory, density } = state.config.layout || {};
   const key = JSON.stringify([enabled, groupByCategory, density, state.config.displayPercentMode]);
   if (key === cardKey) return;
@@ -600,7 +658,8 @@ function renderAll() {
     }
     for (const key of autoRefreshedResets) if (!active.has(key)) autoRefreshedResets.delete(key);
   }
-  const anyLoading = state.providers.some((p) => p.enabled && p.loading);
+  const anyLoading = state.providers.some((p) => p.enabled && p.metricType !== 'forecast' && p.loading);
+  const radarLoading = state.providers.some((p) => p.enabled && p.metricType === 'forecast' && p.loading);
   const tone = overallTone();
   const lay = state.config.layout || {};
   const theme = ['obsidian', 'aurora', 'graphite', 'porcelain'].includes(lay.theme) ? lay.theme : 'obsidian';
@@ -611,10 +670,10 @@ function renderAll() {
   document.documentElement.style.setProperty('--bg-alpha', String(alpha));
   islandEl.className = `state-${state.mode} tone-${tone} theme-${theme} cols-${cols} density-${density}${anyLoading ? ' is-loading' : ''}`;
 
-  document.getElementById('enabled-count').textContent = state.providers.filter(p => p.enabled).length;
+  document.getElementById('enabled-count').textContent = state.providers.filter(p => p.enabled && p.metricType !== 'forecast').length;
   btnSettings.title = state.storageWarning || '快捷设置';
   btnSettings.classList.toggle('stale', Boolean(state.storageWarning));
-  btnRefresh.classList.toggle('spinning', tokenView.active() ? tokenView.busy() : anyLoading);
+  btnRefresh.classList.toggle('spinning', tokenView.active() ? tokenView.busy() : (radarOpen ? radarLoading : anyLoading));
   btnAutohide.classList.toggle('active', Boolean(state.config.autoHide));
   btnPin.classList.toggle('active', Boolean(state.config.pinned));
   btnPin.setAttribute('aria-pressed', String(Boolean(state.config.pinned)));
@@ -650,10 +709,19 @@ const tokenView = window.IslandTokens.create({
   escapeHtml, glyph, formatLiveCountdown, reportIslandRect,
   getProviders: () => state.providers,
   closeSettings() { settingsOpen = false; renderSettings(); },
+  onEnterTokens() { radarOpen = false; },
+  onExitToOverview() { if (radarOpen) setRadarOpen(false); },
 });
+if (btnRadar) {
+  btnRadar.addEventListener('click', () => setRadarOpen(!radarOpen));
+}
 btnRefresh.addEventListener('click', () => {
   if (tokenView.active()) tokenView.refresh();
-  else window.islandAPI.refreshAll();
+  else if (radarOpen) {
+    state.providers
+      .filter((p) => p.enabled && p.metricType === 'forecast')
+      .forEach((p) => window.islandAPI.refreshProvider(p.id));
+  } else window.islandAPI.refreshAll();
 });
 
 btnModePct.addEventListener('click', () => {
@@ -716,8 +784,8 @@ pluginListEl.addEventListener('click', (e) => {
   if (target) window.islandAPI.updateAccountMeta(target.id, { enabled: !target.enabled });
 });
 
-// Card actions
-cardsEl.addEventListener('click', async (e) => {
+// Card actions (shared between Overview cards and Radar tab)
+async function handleCardAction(e) {
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const action = btn.dataset.action;
@@ -735,7 +803,9 @@ cardsEl.addEventListener('click', async (e) => {
   } else if (action === 'open') {
     window.islandAPI.openExternal(btn.dataset.url || '');
   }
-});
+}
+cardsEl.addEventListener('click', handleCardAction);
+if (radarViewEl) radarViewEl.addEventListener('click', handleCardAction);
 
 // Direct Drag-and-Drop Card Reordering inside the Dynamic Island!
 cardsEl.addEventListener('dragstart', (e) => {
@@ -852,7 +922,7 @@ window.islandAPI.onModeChange(({ mode }) => {
   islandEl.classList.add('state-' + mode);
   if (mode === 'expanded') {
     footerUpdatedEl.textContent = formatRelativeTime(footerUpdatedEl.dataset.updatedAt);
-    if (prevMode !== 'expanded' && !tokenView.active()) {
+    if (prevMode !== 'expanded' && !tokenView.active() && !radarOpen) {
       clearTimeout(enterAnimTimer);
       cardsEl.classList.remove('is-entering');
       void cardsEl.offsetWidth;

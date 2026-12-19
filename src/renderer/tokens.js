@@ -212,7 +212,7 @@ window.IslandTokens = (() => {
     }).filter(Boolean);
   }
 
-  function create({ escapeHtml: esc, glyph, formatLiveCountdown, reportIslandRect, getProviders, closeSettings }) {
+  function create({ escapeHtml: esc, glyph, formatLiveCountdown, reportIslandRect, getProviders, closeSettings, onEnterTokens, onExitToOverview }) {
     const byId = id => document.getElementById(id);
     const panel = byId('token-view');
     const range = byId('token-range');
@@ -1285,10 +1285,21 @@ window.IslandTokens = (() => {
     }
 
     function select(show) {
-      if (active() === show) return;
+      if (active() === show) {
+        if (!show) onExitToOverview?.();
+        return;
+      }
       closeSettings();
+      if (show) onEnterTokens?.();
       panel.hidden = range.hidden = byId('token-footer').hidden = !show;
       byId('cards').hidden = byId('overview-footer').hidden = show;
+      const radarView = byId('radar-view');
+      const radarFooter = byId('radar-footer');
+      const radarBtn = byId('btn-radar');
+      if (radarView) radarView.hidden = true;
+      if (radarFooter) radarFooter.hidden = true;
+      if (radarBtn) radarBtn.setAttribute('aria-pressed', 'false');
+      panel.closest('.view-expanded').classList.remove('radar-mode');
       panel.closest('.view-expanded').classList.toggle('token-mode', show);
       tokens.setAttribute('aria-pressed', String(show));
       overview.setAttribute('aria-pressed', String(!show));
@@ -1581,7 +1592,7 @@ window.IslandTokens = (() => {
       else if ((source !== 'magpie' || tabsChanged) && !panel.querySelector('#tk-readout.is-hover')) render(false);
     }
 
-    return { active, refresh, setLive, tickLive, onProvidersUpdate, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
+    return { active, close: () => select(false), refresh, setLive, tickLive, onProvidersUpdate, busy: () => loading, setVisible(show) { visible = show; schedule(); } };
   }
 
   return { create, shortModelName };

@@ -26,7 +26,8 @@
               <span class="status-orb" id="status-orb" data-icon="pulse"></span>
               概览<span id="enabled-count"></span>
             </button>
-            <button id="btn-tokens" aria-pressed="false" aria-controls="token-view" title="Magpie 模型用量与额度">Token</button>
+            <button id="btn-tokens" aria-pressed="false" aria-controls="token-view" title="模型 Token 用量与额度">Token</button>
+            <button id="btn-radar" aria-pressed="false" aria-controls="radar-view" title="AI 重置雷达" hidden>雷达</button>
           </nav>
           <div id="token-range" class="seg-group" role="group" aria-label="Token 统计周期" hidden>
             <button class="seg-btn" data-days="1" aria-pressed="true">今天</button>
@@ -102,11 +103,18 @@
         </section>
 
         <main class="cards" id="cards"></main>
+        <section class="cards radar-view" id="radar-view" aria-label="AI 重置雷达" hidden></section>
 
         <section id="token-view" aria-label="Magpie 模型用量与额度" hidden></section>
         <footer id="token-footer" class="island-footer" hidden>
           <span id="token-source-label">Magpie · 本机网关</span>
           <span id="token-status" role="status"></span>
+        </footer>
+        <footer id="radar-footer" class="island-footer" hidden>
+          <span id="radar-updated">基于公开新闻与官方状态页 · 仅供参考</span>
+          <span class="footer-right">
+            <span class="hotkey-hint" title="Alt + Shift + U">Alt ⇧ U</span>
+          </span>
         </footer>
         <footer class="island-footer" id="overview-footer">
           <span id="footer-updated">等待同步…</span>

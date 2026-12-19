@@ -164,20 +164,20 @@ svg, .dot { flex: none; }
   display: flex; align-items: center;
 }
 .island-header, .island-footer, .card-head, .win-meta, .setting-block-head { justify-content: space-between; }
-.island-header { flex: none; padding: 13px 15px 12px 19px; }
+.island-header { flex: none; padding: 12px 13px 11px 15px; }
 .brand { gap: 8px; font-size: 14px; font-weight: 650; }
 .status-orb { color: var(--tone); display: flex; filter: drop-shadow(0 0 5px color-mix(in srgb, currentColor 40%, transparent)); }
 .status-orb svg { width: 20px; height: 20px; stroke-width: 2.3; }
 #enabled-count { font: 600 11px/18px "Segoe UI"; padding: 0 6px; border-radius: 6px; color: var(--sub); background: var(--raised); }
-.actions { gap: 3px; }
-.icon-btn, .mini-refresh { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 9px; color: var(--sub); }
+.actions { gap: 2px; }
+.icon-btn, .mini-refresh { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 9px; color: var(--sub); }
 .icon-btn:hover, .mini-refresh:hover, .pill-btn:hover, .seg-btn:hover { background: var(--raised); color: var(--ink); }
 .icon-btn:active, .mini-refresh:active, .pill-btn:active, .seg-btn:active,
 .switch-btn:active, .plugin-toggle:active, .tk-src-btn:active,
 .tk-mini-btn:active, .tk-cost-pill:active, .brand button:active { transform: scale(.94); }
 .icon-btn.active, .switch-btn.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
-#btn-mode-pct { width: 40px; font-size: 11px; font-weight: 600; background: var(--surface); }
-.accent-btn { margin-left: 3px; background: var(--ink); color: rgb(var(--base)); border-radius: 50%; }
+#btn-mode-pct { width: 34px; font-size: 11px; font-weight: 600; background: var(--surface); }
+.accent-btn { margin-left: 2px; background: var(--ink); color: rgb(var(--base)); border-radius: 50%; }
 .accent-btn:hover { background: var(--accent); color: rgb(var(--base)); }
 .spinning svg { animation: spin .95s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -335,19 +335,23 @@ svg, .dot { flex: none; }
 .plugin-toggle.on { opacity: 1; color: var(--ink); background: var(--raised); }
 .plugin-errors { color: var(--danger); margin-top: 8px; }
 /* Token detail lives on the same hit surface as the overview. */
-.brand { gap: 2px; margin-left: -6px; }
+.brand { gap: 2px; margin-left: -5px; }
 .brand button {
-  display: flex; align-items: center; gap: 5px; border-radius: 9px; padding: 0 7px;
-  height: 28px; font-size: 12px; font-weight: 600; color: var(--muted); white-space: nowrap;
+  display: flex; align-items: center; gap: 4px; border-radius: 9px; padding: 0 6px;
+  height: 27px; font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap;
 }
 .brand button:hover { color: var(--ink); }
 .brand button[aria-pressed="true"] { background: var(--raised); color: var(--ink); }
 #btn-tokens[aria-pressed="true"] { color: var(--accent); }
-.brand .status-orb svg { width: 15px; height: 15px; }
+#btn-radar[aria-pressed="true"] { color: var(--warn); }
+.brand .status-orb svg { width: 14px; height: 14px; }
 #enabled-count { padding: 0 4px; font-size: 10px; line-height: 16px; }
-.token-mode .actions > :not(#btn-refresh, #btn-pin) { display: none; }
+.token-mode .actions > :not(#btn-refresh, #btn-pin),
+.radar-mode .actions > :not(#btn-refresh, #btn-pin) { display: none; }
+#radar-view { animation: tk-in .24s var(--spring); }
+#radar-view .card { cursor: default; }
 #token-range { border: 1px solid var(--line); gap: 0; background: var(--surface); }
-#token-range button { padding: 3px 7px; font-size: 11px; }
+#token-range button { padding: 3px 5.5px; font-size: 11px; }
 #token-range [aria-pressed="true"] { background: var(--raised); color: var(--ink); font-weight: 600; }
 #token-view {
   min-height: 0; padding: 1px 11px; overflow: hidden auto; scrollbar-width: thin;
