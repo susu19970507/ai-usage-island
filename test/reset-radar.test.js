@@ -122,6 +122,11 @@ describe('AI Reset Radar plugin', () => {
     assert.equal(res.ok, true);
     assert.equal(res.plan, '离线日历');
     assert.equal(res.windows.length, 3);
+    for (const w of res.windows) {
+      assert(Date.parse(w.resetsAt) > nowMs, `expected future predicted timestamp for ${w.id}`);
+      assert.match(w.resetDescription, /^预计 \d{1,2}\/\d{1,2} \d{2}:\d{2}$/);
+      assert(w.subtitle.startsWith(w.resetDescription));
+    }
     assert.equal(usagePreview(res).windows[0].valueLabel, res.windows[0].valueLabel);
     assert.equal(usagePreview(res).windows[0].tone, res.windows[0].tone);
 

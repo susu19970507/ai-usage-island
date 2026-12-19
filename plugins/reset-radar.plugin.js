@@ -210,27 +210,48 @@ function parseExplicitTargetMs(text, pubMs, nowMs) {
   return null;
 }
 
+function snapToUtcHour(ms, utcHour = 0) {
+  const d = new Date(ms);
+  let target = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), utcHour, 0, 0);
+  if (target <= ms) target += DAY_MS;
+  return target;
+}
+
+function nextMonthFirstUtcMs(nowMs) {
+  const d = new Date(nowMs);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 0, 0);
+}
+
+function nextMondayUtcMs(nowMs) {
+  const d = new Date(nowMs);
+  const day = d.getUTCDay(); // 0=Sun..1=Mon..6=Sat
+  const delta = (1 - day + 7) % 7 || 7;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + delta, 0, 0, 0);
+}
+
 function upcomingCalendarWindows(nowMs) {
   const now = new Date(nowMs);
   const y = now.getFullYear();
   const m = now.getMonth();
   const candidates = [
-    { key: 'christmas', label: '圣诞窗口', ts: new Date(y, 11, 25, 0, 0, 0).getTime() },
-    { key: 'newYear', label: '元旦窗口', ts: new Date(m === 11 ? y + 1 : y, 0, 1, 0, 0, 0).getTime() },
-    { key: 'monthStart', label: '月初窗口', ts: new Date(m === 11 ? y + 1 : y, (m + 1) % 12, 1, 8, 0, 0).getTime() },
+    // Dec 24 16:00 PST == Dec 25 00:00 UTC (08:00 Beijing)
+    { key: 'christmas', label: '圣诞窗口', ts: Date.UTC(y, 11, 25, 0, 0, 0) },
+    // Dec 31 16:00 PST == Jan 1 00:00 UTC (08:00 Beijing)
+    { key: 'newYear', label: '元旦窗口', ts: Date.UTC(m === 11 ? y + 1 : y, 0, 1, 0, 0, 0) },
+    // 1st of next month 00:00 UTC (08:00 Beijing)
+    { key: 'monthStart', label: '月初同步', ts: nextMonthFirstUtcMs(nowMs) },
   ];
   return candidates
     .map((c) => ({ ...c, daysAway: (c.ts - nowMs) / DAY_MS }))
-    .filter((c) => c.daysAway >= -0.5 && c.daysAway <= 14)
+    .filter((c) => c.daysAway >= 0 && c.daysAway <= 14)
     .sort((a, b) => a.daysAway - b.daysAway);
 }
 
 function nextFridayAfternoonMs(nowMs) {
   const d = new Date(nowMs);
-  const day = d.getDay(); // 0=Sun..5=Fri..6=Sat
-  const delta = (6 - day + 7) % 7 || 7; // Saturday ~08:00 Beijing == Friday 4pm PST
-  const target = new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta, 8, 0, 0);
-  return target.getTime();
+  const day = d.getUTCDay(); // Friday 16:00 PST == Saturday 00:00 UTC (08:00 Beijing)
+  const delta = (6 - day + 7) % 7 || 7;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + delta, 0, 0, 0);
 }
 
 function shortenHeadline(title, maxLen = 36) {
@@ -393,27 +414,28 @@ function predictResets({ newsItems = [], incidents = [], nowMs = Date.now(), fee
     score = Math.max(12, Math.min(95, Math.round(score)));
     if (score > maxScore) maxScore = score;
 
-    // Choose predicted target window description
-    let resetDescription = '';
-    let resetsAt = null;
+    // Always compute a concrete predicted timestamp so the UI shows both exact predicted time and live countdown.
+    let predictedMs = null;
+    let timeTag = '预计';
     if (explicitTargetMs) {
-      resetsAt = new Date(explicitTargetMs).toISOString();
-      resetDescription = `预告 ${formatDateTimeShort(explicitTargetMs)}`;
-    } else if (majorIncidentMs && (!bestCal || bestCal.daysAway > 4)) {
-      const compStart = majorIncidentMs + 2 * DAY_MS;
-      const compEnd = majorIncidentMs + 5 * DAY_MS;
-      const startDisp = formatMonthDay(Math.max(nowMs + 12 * 3600000, compStart));
-      const endDisp = formatMonthDay(Math.max(nowMs + 3 * DAY_MS, compEnd));
-      resetDescription = startDisp === endDisp ? `预计 ${startDisp} 补偿窗` : `预计 ${startDisp}~${endDisp}`;
-    } else if (bestCal && bestCal.daysAway <= 10) {
-      const daysInt = Math.max(1, Math.ceil(bestCal.daysAway));
-      resetDescription = `预计 ${formatMonthDay(bestCal.ts)} · ${daysInt}天后`;
-    } else if (hasTeaser) {
-      const friMs = nextFridayAfternoonMs(nowMs);
-      resetDescription = `预计 ${formatMonthDay(friMs)} 前后`;
+      predictedMs = explicitTargetMs;
+      timeTag = '预告';
+    } else if (majorIncidentMs && (!bestCal || bestCal.daysAway > 3.5)) {
+      // Compensation resets typically land ~2-3 days after a major incident, aligned to 00:00 UTC (08:00 Beijing / 16:00 PST).
+      predictedMs = snapToUtcHour(Math.max(nowMs + 12 * 3600000, majorIncidentMs + 2 * DAY_MS), 0);
+    } else if (bestCal && bestCal.ts > nowMs) {
+      predictedMs = bestCal.ts;
+    } else if (plat.id === 'gemini') {
+      predictedMs = nextMonthFirstUtcMs(nowMs);
+    } else if (plat.id === 'openai') {
+      predictedMs = nextFridayAfternoonMs(nowMs);
     } else {
-      resetDescription = plat.defaultCadenceLabel;
+      predictedMs = nextMondayUtcMs(nowMs);
     }
+
+    const resetsAt = new Date(predictedMs).toISOString();
+    const predictedLabel = `${timeTag} ${formatDateTimeShort(predictedMs)}`;
+    const reasonText = reasons.length ? reasons.slice(0, 3).join(' · ') : plat.defaultCadenceLabel;
 
     const level = explicitTargetMs ? '预告' : score >= 70 ? '高' : score >= 45 ? '中' : '低';
     const tone = explicitTargetMs || score >= 70 ? 'ok' : score >= 45 ? 'warn' : 'muted';
@@ -424,8 +446,8 @@ function predictResets({ newsItems = [], incidents = [], nowMs = Date.now(), fee
       valueLabel: `${level} ${score}%`,
       tone,
       resetsAt,
-      resetDescription,
-      subtitle: reasons.length ? reasons.slice(0, 3).join(' · ') : '暂无异常或官方预告，维持常规周期',
+      resetDescription: predictedLabel,
+      subtitle: `${predictedLabel} · ${reasonText}`,
     });
   }
 

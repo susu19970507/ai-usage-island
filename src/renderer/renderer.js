@@ -131,10 +131,13 @@ function tickLiveCountdowns() {
     const info = formatLiveCountdown(iso, now);
     if (!info) return;
 
-    const isCompact = el.dataset.countdownStyle === 'compact';
+    const style = el.dataset.countdownStyle || '';
+    const isCompact = style === 'compact';
     if (isCompact && info.expired && (!el.closest || Boolean(el.closest('#compact-bar')))) advanceClock = true;
     const textEl = el.querySelector('.cd-text') || el;
-    const nextText = isCompact ? info.shortText : info.text;
+    const nextText = isCompact
+      ? info.shortText
+      : (style === 'forecast' ? (info.expired ? '已到预测窗' : `约 ${info.shortText}`) : info.text);
     if (textEl.textContent !== nextText) textEl.textContent = nextText;
 
     el.classList.toggle('soon', info.soon && !info.expired);
@@ -358,7 +361,9 @@ function renderCard(p) {
         const staticSub = !cd ? (w.resetDescription || (forecastOnly ? '' : w.subtitle) || '') : '';
         const barWidth = amountOnly || forecastOnly ? 0 : Math.max(0, Math.min(100, displayPercent(w.usedPercent)));
         const resetHtml = cd
-          ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}">${glyph('clock')}<span class="cd-text">${escapeHtml(cd.text)}</span></span>`
+          ? (forecastOnly
+            ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}" data-countdown-style="forecast" title="${escapeHtml(w.resetDescription || '预测时间')}">${glyph('clock')}<span class="cd-text">${escapeHtml(cd.expired ? '已到预测窗' : '约 ' + cd.shortText)}</span></span>`
+            : `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}">${glyph('clock')}<span class="cd-text">${escapeHtml(cd.text)}</span></span>`)
           : (staticSub ? `<span class="win-reset" title="${escapeHtml(staticSub)}">${escapeHtml(staticSub)}</span>` : '');
         const label = amountOnly ? '剩余 ' + w.remainingAmount : (forecastOnly ? w.valueLabel : formatPercent(w.usedPercent));
         const exhausted = !forecastOnly && w.usedPercent >= 99.5;
