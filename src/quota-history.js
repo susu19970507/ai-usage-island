@@ -114,6 +114,8 @@ function estimateWindowEta(sortedPoints, windowId, latestUsed, latestResetsAt, n
   }
   if (winPoints.length < 2) return null;
   const newest = winPoints[0];
+  // A forecast from stale samples (app was closed / asleep) would be misleading.
+  if (now - newest.ts > 45 * 60_000) return null;
   const oldest = winPoints[winPoints.length - 1];
   const dtHours = (newest.ts - oldest.ts) / 3600_000;
   const dUsed = newest.used - oldest.used;

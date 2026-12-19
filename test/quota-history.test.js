@@ -169,6 +169,10 @@ describe('Passive local quota history recorder', () => {
     assert.equal(eta.ratePerHour, 40);
     assert.equal(Math.round(eta.etaMs / 60_000), 60);
     assert.equal(eta.willExhaustBeforeReset, true);
+
+    // Stale samples (>45 min old) must not produce a misleading forecast.
+    const stale = summarizeAccountPoints(points, base + 3 * 3600_000).periods[0].windows[0].eta;
+    assert.equal(stale, null);
   });
 
   it('supports switching between multiple enabled accounts in trend view', (t) => {

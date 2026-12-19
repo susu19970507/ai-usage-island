@@ -772,9 +772,11 @@ function refreshEtaMap() {
   etaFetchInFlight = true;
   window.islandAPI.getEtaMap().then((next) => {
     if (next && typeof next === 'object') {
-      const prev = JSON.stringify(etaMap);
+      // Compare a coarse signature (rate + 5-minute ETA bucket) so we only re-render on meaningful change.
+      const sig = (m) => JSON.stringify(Object.entries(m || {}).map(([id, wins]) => [id, Object.entries(wins).map(([w, e]) => [w, e.ratePerHour, Math.round(e.etaMs / 300_000), e.willExhaustBeforeReset])]));
+      const changed = sig(next) !== sig(etaMap);
       etaMap = next;
-      if (JSON.stringify(next) !== prev && state.mode === 'expanded' && !tokenView.active()) {
+      if (changed && state.mode === 'expanded' && !tokenView.active()) {
         cardKey = '';
         renderCardsArea();
       }
