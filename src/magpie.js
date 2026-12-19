@@ -10,13 +10,20 @@ const { Worker, workerData, parentPort, isMainThread } = require('node:worker_th
 
 async function locateDirectory() {
   if (process.env.MAGPIE_DIR) return process.env.MAGPIE_DIR;
-  try {
-    const file = path.join(__dirname, '..', 'magpie.local.json');
-    const { directory } = JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
-    if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error();
-    return directory;
-  } catch (err) {
-    if (err.code !== 'ENOENT') throw new Error('Invalid Magpie directory');
+  const candidates = [
+    path.join(os.homedir(), '.ai-usage-island', 'magpie.local.json'),
+    process.env.PORTABLE_EXECUTABLE_DIR ? path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'magpie.local.json') : null,
+    path.join(path.dirname(process.execPath), 'magpie.local.json'),
+    path.join(__dirname, '..', 'magpie.local.json'),
+  ].filter(Boolean);
+  for (const file of candidates) {
+    try {
+      const { directory } = JSON.parse((await fs.promises.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+      if (typeof directory !== 'string' || !path.isAbsolute(directory)) throw new Error();
+      return directory;
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw new Error('Invalid Magpie directory');
+    }
   }
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'magpie');
 }
@@ -230,9 +237,14 @@ if (!isMainThread && workerData?.magpieDir) {
   );
 }
 
+function resolveWorkerScript() {
+  const unpacked = __filename.replace(/([\\/])app\.asar([\\/])/i, '$1app.asar.unpacked$2');
+  return unpacked !== __filename && fs.existsSync(unpacked) ? unpacked : __filename;
+}
+
 function runWorker(dir) {
   return new Promise(resolve => {
-    const worker = new Worker(__filename, { workerData: { magpieDir: dir } });
+    const worker = new Worker(resolveWorkerScript(), { workerData: { magpieDir: dir } });
     const fail = () => resolve({ ok: false, reason: 'read' });
     worker.once('message', resolve);
     worker.once('error', fail);

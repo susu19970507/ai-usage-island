@@ -75,6 +75,8 @@ const cfgAutohide = document.getElementById('cfg-autohide');
 const cfgGameDnd = document.getElementById('cfg-gamednd');
 const cfgAutostart = document.getElementById('cfg-autostart');
 const cfgInterval = document.getElementById('cfg-interval');
+const cfgNotifyReset = document.getElementById('cfg-notify-reset');
+const cfgAlertThreshold = document.getElementById('cfg-alert-threshold');
 
 let dragAccountId = null;
 const { hexToRgb, renderIconHtml, glyph } = window.IslandIcons;
@@ -371,6 +373,11 @@ function renderLayoutPanel() {
   cfgGameDnd.checked = state.config.gameAutoDnd !== false;
   cfgAutostart.checked = Boolean(state.config.autoStart);
   cfgInterval.value = String(state.config.refreshIntervalSec || 180);
+  if (cfgNotifyReset) cfgNotifyReset.checked = state.config.notifyOnReset !== false;
+  if (cfgAlertThreshold) {
+    const thr = String(state.config.alertThresholdPercent || 85);
+    cfgAlertThreshold.value = ['70', '80', '85', '90'].includes(thr) ? thr : '85';
+  }
 }
 
 function renderAll() {
@@ -658,6 +665,8 @@ cfgAutohide.addEventListener('change', () => window.islandAPI.updateConfig({ aut
 cfgGameDnd.addEventListener('change', () => window.islandAPI.updateConfig({ gameAutoDnd: cfgGameDnd.checked }));
 cfgAutostart.addEventListener('change', () => window.islandAPI.updateConfig({ autoStart: cfgAutostart.checked }));
 cfgInterval.addEventListener('change', () => window.islandAPI.updateConfig({ refreshIntervalSec: Number(cfgInterval.value) }));
+if (cfgNotifyReset) cfgNotifyReset.addEventListener('change', () => window.islandAPI.updateConfig({ notifyOnReset: cfgNotifyReset.checked }));
+if (cfgAlertThreshold) cfgAlertThreshold.addEventListener('change', () => window.islandAPI.updateConfig({ alertThresholdPercent: Number(cfgAlertThreshold.value) }));
 
 document.getElementById('btn-refresh-all').addEventListener('click', () => window.islandAPI.refreshAll());
 document.getElementById('btn-goto-add').addEventListener('click', () => handleNavigation({ tab: 'add' }));

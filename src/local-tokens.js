@@ -1258,9 +1258,14 @@ function createLocalReader(source, getRoots) {
   let nextReqId = 1;
   const inflight = new Map();
 
+  function resolveWorkerScript() {
+    const unpacked = __filename.replace(/([\\/])app\.asar([\\/])/i, '$1app.asar.unpacked$2');
+    return unpacked !== __filename && fs.existsSync(unpacked) ? unpacked : __filename;
+  }
+
   function ensureWorker() {
     if (worker) return worker;
-    const w = new Worker(__filename, { workerData: { localSource: source } });
+    const w = new Worker(resolveWorkerScript(), { workerData: { localSource: source } });
     if (typeof w.unref === 'function') w.unref();
     w.on('message', ({ id, result }) => {
       const resolve = inflight.get(id);

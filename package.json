@@ -5,11 +5,70 @@
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder --win dir portable",
+    "dist:dir": "electron-builder --win dir",
+    "autostart:fast": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/enable-fast-autostart.ps1",
+    "autostart:fast:off": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/disable-fast-autostart.ps1"
   },
   "license": "MIT",
+  "build": {
+    "appId": "io.github.susu19970507.ai-usage-island",
+    "productName": "AI Usage Island",
+    "directories": {
+      "output": "dist"
+    },
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**",
+      "src/magpie.js",
+      "src/local-tokens.js",
+      "src/capture-statusline.js"
+    ],
+    "files": [
+      "src/**/*",
+      "assets/icon.ico",
+      "assets/icon.png",
+      "package.json",
+      "!magpie.local.json",
+      "!test/**/*",
+      "!docs/**/*",
+      "!scripts/**/*",
+      "!dist/**/*",
+      "!node_modules/koffi/doc/**/*",
+      "!node_modules/koffi/vendor/**/*",
+      "!node_modules/koffi/lib/**/*",
+      "!node_modules/koffi/src/koffi/src/*.{cc,hh,inc,def}"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "AI-Usage-Island-${version}-portable.exe"
+    }
+  },
   "devDependencies": {
-    "electron": "^45.7.0"
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
   },
   "dependencies": {
     "koffi": "^3.5.0"

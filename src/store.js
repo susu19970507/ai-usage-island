@@ -38,6 +38,8 @@ const DEFAULT_CONFIG = {
   displayPercentMode: 'used', // 'used' | 'remaining'
   enabledProviders: {},       // legacy compatibility map
   antigravityCliPath: '',
+  alertThresholdPercent: 85,  // 50..99
+  notifyOnReset: true,
   layout: { ...DEFAULT_LAYOUT },
 };
 
@@ -86,8 +88,14 @@ function normalizeLayout(raw) {
   };
 }
 
-function loadConfig(configFile = CONFIG_FILE) {
-  const saved = readJson(configFile, validConfig) ?? {};
+function normalizeAlertThreshold(raw) {
+  const thr = Number(raw);
+  return Number.isFinite(thr) && thr >= 50 && thr <= 99
+    ? Math.round(thr)
+    : DEFAULT_CONFIG.alertThresholdPercent;
+}
+
+function normalizeConfig(saved) {
   const merged = {
     ...DEFAULT_CONFIG,
     ...(saved && typeof saved === 'object' ? saved : {}),
@@ -102,14 +110,18 @@ function loadConfig(configFile = CONFIG_FILE) {
   if (merged.displayPercentMode !== 'used' && merged.displayPercentMode !== 'remaining') {
     merged.displayPercentMode = 'used';
   }
+  merged.alertThresholdPercent = normalizeAlertThreshold(merged.alertThresholdPercent);
+  merged.notifyOnReset = merged.notifyOnReset !== false;
   return merged;
 }
 
+function loadConfig(configFile = CONFIG_FILE) {
+  const saved = readJson(configFile, validConfig) ?? {};
+  return normalizeConfig(saved);
+}
+
 function saveConfig(config, configFile = CONFIG_FILE) {
-  const normalized = {
-    ...config,
-    layout: normalizeLayout(config?.layout),
-  };
+  const normalized = normalizeConfig(config);
   writeJson(configFile, normalized, validConfig);
 }
 
@@ -277,6 +289,7 @@ module.exports = {
   DEFAULT_LAYOUT,
   DEFAULT_CONFIG,
   normalizeLayout,
+  normalizeConfig,
   loadConfig,
   saveConfig,
   createAccountId,

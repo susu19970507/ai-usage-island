@@ -49,6 +49,28 @@ describe('Storage read failures', () => {
     assert.throws(() => store.loadAccounts(f), /无法读取/);
     assert(fs.statSync(f.accountsFile).isDirectory());
   });
+
+  it('normalizes and persists alert threshold and reset notification defaults', t => {
+    const { configFile } = fixture(t);
+    const fresh = store.loadConfig(configFile);
+    assert.equal(fresh.alertThresholdPercent, 85);
+    assert.equal(fresh.notifyOnReset, true);
+
+    fs.writeFileSync(configFile, JSON.stringify({ autoStart: true, alertThresholdPercent: 120, notifyOnReset: false }));
+    const clamped = store.loadConfig(configFile);
+    assert.equal(clamped.alertThresholdPercent, 85);
+    assert.equal(clamped.notifyOnReset, false);
+
+    store.saveConfig({ ...clamped, alertThresholdPercent: 70.4, notifyOnReset: false }, configFile);
+    const saved = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    assert.equal(saved.alertThresholdPercent, 70);
+    assert.equal(saved.notifyOnReset, false);
+
+    store.saveConfig({ alertThresholdPercent: 'bad', notifyOnReset: undefined }, configFile);
+    const recovered = store.loadConfig(configFile);
+    assert.equal(recovered.alertThresholdPercent, 85);
+    assert.equal(recovered.notifyOnReset, true);
+  });
 });
 
 describe('Credential migration and data minimization', () => {

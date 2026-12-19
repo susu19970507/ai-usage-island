@@ -25,6 +25,7 @@ if (typeof app?.commandLine?.appendSwitch === 'function') {
 }
 
 const {
+  CONFIG_FILE,
   DEFAULT_CONFIG,
   checkAccountsFile,
   loadConfig,
@@ -34,6 +35,7 @@ const {
   createAccountId,
   normalizeAccount,
   normalizeLayout,
+  normalizeConfig,
   loadCache,
   saveCache,
   DATA_DIR,
@@ -548,9 +550,11 @@ function computeToneAndTooltip(payload) {
       lines.push(`${p.name}: 同步中…`);
     }
   }
+  const dangerThr = config.alertThresholdPercent || 85;
+  const warnThr = Math.min(60, Math.max(40, dangerThr - 15));
   const tone = maxUsed < 0
     ? ((payload.providers || []).some((p) => p.enabled && p.snapshot?.ok) ? 'ok' : 'idle')
-    : maxUsed >= 85 ? 'danger' : maxUsed >= 60 ? 'warn' : 'ok';
+    : maxUsed >= dangerThr ? 'danger' : maxUsed >= warnThr ? 'warn' : 'ok';
   return { tone, tooltip: lines.join('\n') };
 }
 
@@ -633,7 +637,12 @@ function rebuildTrayMenu() {
 function applyAutoStart(enabled) {
   try {
     if (app.isPackaged) {
-      app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
+      const exePath = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+      app.setLoginItemSettings({
+        openAtLogin: Boolean(enabled),
+        path: exePath,
+        args: [],
+      });
     } else {
       const appPath = app.getAppPath();
       app.setLoginItemSettings({
@@ -654,13 +663,13 @@ function applyConfigPatch(patch) {
   const prevCols = config.layout?.columns;
   const prevPos = config.layout?.position;
 
-  const next = {
+  const next = normalizeConfig({
     ...config,
     ...patch,
     layout: patch.layout
       ? normalizeLayout({ ...(config.layout || {}), ...patch.layout })
       : config.layout,
-  };
+  });
   try {
     if (configReadError) throw configReadError;
     saveConfig(next);
@@ -952,7 +961,11 @@ function setupIpc() {
   });
   ipcMain.handle('island:read-clipboard', () => clipboard.readText());
   ipcMain.handle('island:copy-statusline-snippet', () => {
-    const scriptPath = path.join(__dirname, 'capture-statusline.js');
+    const unpackedDir = __dirname.replace(/([\\/])app\.asar([\\/])/i, '$1app.asar.unpacked$2');
+    const unpackedScript = path.join(unpackedDir, 'capture-statusline.js');
+    const scriptPath = unpackedDir !== __dirname && fs.existsSync(unpackedScript)
+      ? unpackedScript
+      : path.join(__dirname, 'capture-statusline.js');
     const snippet = JSON.stringify(
       {
         statusLine: {
@@ -996,6 +1009,17 @@ if (!gotLock) {
   app.whenReady().then(() => {
     try {
       config = loadConfig();
+      try {
+        if (fs.existsSync(CONFIG_FILE)) {
+          const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8').replace(/^\uFEFF/, ''));
+          if (raw && typeof raw === 'object' && !Array.isArray(raw) &&
+              (raw.alertThresholdPercent === undefined || raw.notifyOnReset === undefined)) {
+            saveConfig(config);
+          }
+        }
+      } catch {
+        // Non-fatal: defaults are already active in memory.
+      }
     } catch (error) {
       warnStorage(error);
       configReadError = error;

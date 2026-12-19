@@ -35,6 +35,19 @@ npm start
 
 安装依赖后也可以双击 `launch.vbs` 启动，避免打开命令行窗口。运行 `npm test` 可执行单元测试。
 
+如需构建独立 Windows 可执行文件（同时生成免解压高速启动目录 `dist/win-unpacked/AI Usage Island.exe` 与单文件便携版 `dist/AI-Usage-Island-<version>-portable.exe`）：
+
+```powershell
+npm run dist
+```
+
+如需进一步跳过 Windows 资源管理器对 `HKCU\Run` 约 10 秒的开机序列化延迟，可运行以下脚本（会弹出标准 Windows UAC 确认框）改用计划任务零延迟登录自启：
+
+```powershell
+npm run autostart:fast      # 启用零延迟登录计划任务并清理重复 HKCU\Run 项
+npm run autostart:fast:off  # 取消计划任务
+```
+
 ## Token 用量
 
 展开灵动岛，点击左上角的 **Token**。顶部支持在 **全部汇总**、**Magpie 网关**、**Codex 本机**（`~/.codex/sessions`）、**Antigravity 本机**（`~/.gemini/antigravity/conversations/*.db`）以及自动检测的 CLI / **Gemini 趋势** 间切换；同时支持按「今天」「7 天」「30 天」「全部」（本机全量历史累计）切换趋势指标（用量 / 缓存 / 次数）、悬停查看分时段明细、按服务商或「有额度」筛选、搜索排序，以及联动展示各模型对应的实时额度与重置倒计时。点击「概览」返回。
@@ -50,7 +63,7 @@ npm start
 - **额度耗尽预测（ETA）与提醒**　基于本机被动历史斜率预测当前窗口是否会早于重置时间耗尽，并支持在快捷设置中自定义预警阈值（`70% / 80% / 85% / 90%`）及开启窗口重置恢复提醒。
 - **实时活跃模型与速率**　通过只读方式监听本机 `usage.jsonl` 尾部增量（仅读取末尾 64 KiB），每轮调用落盘后秒级刷新 Token 页顶部的活跃模型、本轮/近 1 分钟输出速率（自动过滤单包极短突发）与首字延迟；活跃期间也会在常驻胶囊左侧显示脉冲速率，空闲 45 秒后自动回退。
 - **额度**　来自最近的额度快照，切换统计时段不会改变额度。按服务商和账号匹配，共享额度可能出现在多个模型下，不能相加。一个模型使用多个账号时，点开可分别查看。超过 1 小时的记录标为旧快照，未匹配时显示「未报告额度」。
-- **本机目录**　默认读取 `~/.config/magpie`（支持 `XDG_CONFIG_HOME`）内的 `usage.jsonl` 和可选的 `quotas.json`。自定义安装可设置环境变量 `MAGPIE_DIR`，或在项目根目录新建 `magpie.local.json`，内容如 `{"directory":"D:/Magpie/config/magpie"}`。环境变量优先，本机配置文件已加入 Git 忽略列表。
+- **本机目录**　默认读取 `~/.config/magpie`（支持 `XDG_CONFIG_HOME`）内的 `usage.jsonl` 和可选的 `quotas.json`。自定义安装可设置环境变量 `MAGPIE_DIR`，或在 `%USERPROFILE%\.ai-usage-island\magpie.local.json` / 项目根目录新建 `magpie.local.json`，内容如 `{"directory":"D:/Magpie/config/magpie"}`。环境变量优先，本机配置文件已加入 Git 忽略列表。
 - **隐私与刷新**　打开 Token 页时才读取文件，展开期间每分钟检查一次。刷新按钮只重新检查本机数据。账号以编号显示，原始日志、账号标识和请求详情不会传递给界面。该页无需网页登录，也不会调用模型或查询外部接口。
 
 ## 账号与排版中心
