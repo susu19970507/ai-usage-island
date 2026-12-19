@@ -71,6 +71,7 @@ let dragCardId = null;
 let magpieLive = null;
 let etaMap = {};
 let compactHadLive = false;
+let enterAnimTimer = null;
 const autoRefreshedResets = new Set();
 let cardKey = '';
 
@@ -384,7 +385,7 @@ function renderCard(p) {
               </span>
             </div>
             ${amountOnly || forecastOnly ? '' : `<div class="bar-track">
-              <div class="bar-fill tone-${tone}" style="width:${barWidth}%"></div>
+              <div class="bar-fill tone-${tone}" data-bar-key="${escapeHtml(p.id + ':' + (w.id || w.title))}" data-bar-w="${barWidth}" style="width:${barWidth}%"></div>
             </div>`}
             ${etaHtml}
             ${forecastSubHtml}
@@ -495,13 +496,43 @@ function renderCardsArea() {
 
 function replaceCards(html) {
   const old = [...cardsEl.querySelectorAll('[data-account]')];
-  const animate = old.length && state.mode === 'expanded' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const animate = old.length && state.mode === 'expanded' && !reduceMotion;
   const positions = new Map();
+  const prevBarWidths = new Map();
   if (animate) {
     for (const card of old) positions.set(card.dataset.account, [card.offsetLeft, card.offsetTop]);
+    for (const bar of cardsEl.querySelectorAll('.bar-fill[data-bar-key]')) {
+      const w = Number(bar.dataset.barW);
+      if (Number.isFinite(w)) prevBarWidths.set(bar.dataset.barKey, w);
+    }
   }
   cardsEl.innerHTML = html;
   if (!animate) return;
+
+  // Smoothly tween any quota bars whose percentage changed (e.g. mode toggle or fresh refresh)
+  if (prevBarWidths.size && typeof requestAnimationFrame === 'function') {
+    const tweenBars = [];
+    for (const bar of cardsEl.querySelectorAll('.bar-fill[data-bar-key]')) {
+      const prevW = prevBarWidths.get(bar.dataset.barKey);
+      const nextW = Number(bar.dataset.barW);
+      if (prevW !== undefined && Number.isFinite(nextW) && Math.abs(prevW - nextW) >= 0.4) {
+        bar.style.transition = 'none';
+        bar.style.width = `${prevW}%`;
+        tweenBars.push([bar, nextW]);
+      }
+    }
+    if (tweenBars.length) {
+      requestAnimationFrame(() => {
+        for (const [bar] of tweenBars) void bar.offsetWidth;
+        for (const [bar, nextW] of tweenBars) {
+          bar.style.transition = '';
+          bar.style.width = `${nextW}%`;
+        }
+      });
+    }
+  }
+
   const cards = [...cardsEl.querySelectorAll('[data-account]')];
   if (cards.length !== old.length || cards.every((c, i) => c.dataset.account === old[i].dataset.account)) return;
   for (const card of cards) {
@@ -813,6 +844,7 @@ window.islandAPI.onUsageUpdate((payload) => {
 });
 
 window.islandAPI.onModeChange(({ mode }) => {
+  const prevMode = state.mode;
   state.mode = mode;
   tokenView.setVisible(mode === 'expanded');
   if (mode !== 'expanded') settingsOpen = false;
@@ -820,6 +852,16 @@ window.islandAPI.onModeChange(({ mode }) => {
   islandEl.classList.add('state-' + mode);
   if (mode === 'expanded') {
     footerUpdatedEl.textContent = formatRelativeTime(footerUpdatedEl.dataset.updatedAt);
+    if (prevMode !== 'expanded' && !tokenView.active()) {
+      clearTimeout(enterAnimTimer);
+      cardsEl.classList.remove('is-entering');
+      void cardsEl.offsetWidth;
+      cardsEl.classList.add('is-entering');
+      enterAnimTimer = setTimeout(() => cardsEl.classList.remove('is-entering'), 540);
+    }
+  } else {
+    clearTimeout(enterAnimTimer);
+    cardsEl.classList.remove('is-entering');
   }
   renderSettings();
   reportIslandRect();
@@ -831,6 +873,8 @@ window.islandAPI.onAlert((alert) => {
   alertPillEl.textContent = isReset
     ? `${alert.providerName}${alert.windowTitle ? ' · ' + alert.windowTitle : ''} 已重置，可继续使用`
     : `${alert.providerName}${alert.windowTitle ? ' · ' + alert.windowTitle : ''} 已用 ${Math.round(alert.usedPercent)}%`;
+  alertPillEl.classList.add('hidden');
+  void alertPillEl.offsetWidth;
   alertPillEl.classList.remove('hidden');
   clearTimeout(alertTimer);
   alertTimer = setTimeout(() => alertPillEl.classList.add('hidden'), 12_000);

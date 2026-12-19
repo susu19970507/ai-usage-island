@@ -535,7 +535,8 @@ window.IslandTokens = (() => {
           const h = val > 0 ? Math.max(4, (100 * val) / peak) : 0;
           inner = `<b class="is-${chartMetric}" style="height:${Math.min(100, h).toFixed(2)}%"></b>`;
         }
-        return `<span class="tk-bar ${isNow ? 'is-now' : ''} ${val > 0 ? 'has-val' : ''}" data-bar-idx="${i}" title="${esc(tip)}">${inner}</span>`;
+        const bi = Math.min(14, Math.round((i / Math.max(1, period.series.length - 1)) * 14));
+        return `<span class="tk-bar ${isNow ? 'is-now' : ''} ${val > 0 ? 'has-val' : ''}" data-bar-idx="${i}" style="--bi:${bi}" title="${esc(tip)}">${inner}</span>`;
       });
       return `
         <div class="tk-chart-head">
@@ -1068,7 +1069,8 @@ window.IslandTokens = (() => {
         const val = useBurn ? b.burned : (b.peakUsed || 0);
         const h = val > 0 ? Math.max(5, (100 * val) / peakVal) : 0;
         const tip = trendBarReadout(b, i);
-        return `<span class="tk-bar ${isNow ? 'is-now' : ''} ${val > 0 ? 'has-val' : ''}" data-trend-idx="${i}" title="${esc(tip)}"><b class="is-trend" style="height:${Math.min(100, h).toFixed(2)}%"></b></span>`;
+        const bi = Math.min(14, Math.round((i / Math.max(1, series.length - 1)) * 14));
+        return `<span class="tk-bar ${isNow ? 'is-now' : ''} ${val > 0 ? 'has-val' : ''}" data-trend-idx="${i}" style="--bi:${bi}" title="${esc(tip)}"><b class="is-trend" style="height:${Math.min(100, h).toFixed(2)}%"></b></span>`;
       });
 
       const winButtons = period.windows.map((w) =>
