@@ -194,12 +194,6 @@ svg, .dot { flex: none; }
 .alert-pill.is-ok {
   background: color-mix(in srgb, var(--ok) 13%, transparent); color: var(--ok);
 }
-.win-eta {
-  display: inline-flex; align-items: center; margin-top: 5px; padding: 1px 7px; border-radius: 6px;
-  font-size: 10px; font-weight: 560; color: var(--warn); max-width: 100%;
-  background: color-mix(in srgb, var(--warn) 11%, transparent);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
 .win-forecast-sub {
   margin-top: 2px; font-size: 10.5px; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;

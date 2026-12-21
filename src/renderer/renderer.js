@@ -75,7 +75,6 @@ let radarOpen = false;
 let alertTimer = null;
 let dragCardId = null;
 let magpieLive = null;
-let etaMap = {};
 let compactHadLive = false;
 let enterAnimTimer = null;
 const autoRefreshedResets = new Set();
@@ -375,10 +374,6 @@ function renderCard(p) {
           : (staticSub ? `<span class="win-reset" title="${escapeHtml(staticSub)}">${escapeHtml(staticSub)}</span>` : '');
         const label = amountOnly ? '剩余 ' + w.remainingAmount : (forecastOnly ? w.valueLabel : formatPercent(w.usedPercent));
         const exhausted = !forecastOnly && w.usedPercent >= 99.5;
-        const winEta = !amountOnly && !forecastOnly && !exhausted ? etaMap[p.id]?.[w.id] : null;
-        const etaHtml = winEta && winEta.willExhaustBeforeReset
-          ? `<div class="win-eta" title="按当前消耗速度（${winEta.ratePerHour}%/时）预计早于重置时间耗尽">预计 ${formatEtaDuration(winEta.etaMs)}后用完 · ${winEta.ratePerHour}%/时</div>`
-          : '';
         const forecastSubHtml = forecastOnly && density !== 'minimal' && w.subtitle
           ? `<div class="win-forecast-sub" title="${escapeHtml(w.subtitle)}">${escapeHtml(w.subtitle)}</div>`
           : '';
@@ -394,7 +389,6 @@ function renderCard(p) {
             ${amountOnly || forecastOnly ? '' : `<div class="bar-track">
               <div class="bar-fill tone-${tone}" data-bar-key="${escapeHtml(p.id + ':' + (w.id || w.title))}" data-bar-w="${barWidth}" style="width:${barWidth}%"></div>
             </div>`}
-            ${etaHtml}
             ${forecastSubHtml}
           </div>
         `;
@@ -975,34 +969,6 @@ islandEl.addEventListener('transitionend', (event) => {
 // Smooth 1-second in-place countdown tick (no DOM rebuilds)
 setInterval(tickLiveCountdowns, 1000);
 
-function formatEtaDuration(ms) {
-  const min = Math.max(1, Math.round(ms / 60_000));
-  if (min < 60) return min + '分';
-  const h = Math.floor(min / 60);
-  const m = min % 60;
-  if (h < 24) return h + '时' + (m ? m + '分' : '');
-  const d = Math.floor(h / 24);
-  return d + '天' + (h % 24 ? (h % 24) + '时' : '');
-}
-
-let etaFetchInFlight = false;
-function refreshEtaMap() {
-  if (!window.islandAPI.getEtaMap || etaFetchInFlight) return;
-  etaFetchInFlight = true;
-  window.islandAPI.getEtaMap().then((next) => {
-    if (next && typeof next === 'object') {
-      // Compare a coarse signature (rate + 5-minute ETA bucket) so we only re-render on meaningful change.
-      const sig = (m) => JSON.stringify(Object.entries(m || {}).map(([id, wins]) => [id, Object.entries(wins).map(([w, e]) => [w, e.ratePerHour, Math.round(e.etaMs / 300_000), e.willExhaustBeforeReset])]));
-      const changed = sig(next) !== sig(etaMap);
-      etaMap = next;
-      if (changed && state.mode === 'expanded' && !tokenView.active()) {
-        cardKey = '';
-        renderCardsArea();
-      }
-    }
-  }).catch(() => {}).finally(() => { etaFetchInFlight = false; });
-}
-
 window.islandAPI.onUsageUpdate((payload) => {
   state.providers = payload.providers || [];
   state.pluginErrors = payload.pluginErrors || [];
@@ -1010,7 +976,6 @@ window.islandAPI.onUsageUpdate((payload) => {
   state.config = { ...state.config, ...(payload.config || {}) };
   state.updatedAt = payload.updatedAt || state.updatedAt;
   renderAll();
-  refreshEtaMap();
   tokenView.onProvidersUpdate?.();
 });
 
@@ -1065,5 +1030,4 @@ window.islandAPI.getInitialState().then((initial) => {
   state = { ...state, ...initial };
   tokenView.setVisible(state.mode === 'expanded');
   renderAll();
-  refreshEtaMap();
 });
