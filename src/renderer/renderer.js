@@ -467,6 +467,107 @@ function renderCard(p) {
   `;
 }
 
+function radarPlatformColor(id, title) {
+  const s = `${id || ''} ${title || ''}`.toLowerCase();
+  if (s.includes('openai') || s.includes('chatgpt') || s.includes('codex')) return '#10a37f';
+  if (s.includes('claude') || s.includes('anthropic')) return '#d97757';
+  if (s.includes('gemini') || s.includes('antigravity') || s.includes('google')) return '#60a5fa';
+  return '#f59e0b';
+}
+
+function renderRadarCard(p) {
+  const snap = p.snapshot;
+  const pRgb = hexToRgb(p.accent);
+  const iconHtml = renderIconHtml(p.providerId, p.shortName || p.name.slice(0, 3), p.accent, 'provider-badge');
+  const tags = [];
+  if (snap?.plan) tags.push(`<span class="tag">${escapeHtml(snap.plan)}</span>`);
+  if (snap?.stale) tags.push(`<span class="tag stale">缓存</span>`);
+
+  let bodyHtml = '';
+  if (!snap && p.loading) {
+    bodyHtml = `<div class="callout-hint">正在抓取公开新闻与状态页…</div>`;
+  } else if (snap && snap.ok) {
+    const wins = Array.isArray(snap.windows) ? snap.windows : [];
+    const itemsHtml = wins.map((w) => {
+      const tone = ['ok', 'warn', 'danger', 'balance', 'muted'].includes(w.tone) ? w.tone : 'balance';
+      const cd = w.resetsAt ? formatLiveCountdown(w.resetsAt) : null;
+      const pctMatch = String(w.valueLabel || '').match(/(\d{1,3})%/);
+      const pct = pctMatch ? Math.max(8, Math.min(100, Number(pctMatch[1]))) : 40;
+      const dotColor = radarPlatformColor(w.id, w.title);
+      const timeTag = w.resetDescription || '';
+      // Avoid repeating the time prefix inside the reason text when shown as its own badge.
+      let reason = String(w.subtitle || '');
+      if (timeTag && reason.startsWith(timeTag)) {
+        reason = reason.slice(timeTag.length).replace(/^\s*·\s*/, '');
+      }
+      const cdHtml = cd
+        ? `<span class="win-reset live ${cd.soon && !cd.expired ? 'soon' : ''} ${cd.expired ? 'expired' : ''}" data-resets-at="${escapeHtml(w.resetsAt)}" data-account-id="${escapeHtml(p.id)}" data-countdown-style="forecast" title="${escapeHtml(timeTag || '预测重置时间')}">${glyph('clock')}<span class="cd-text">${escapeHtml(cd.expired ? '已到预测窗' : '约 ' + cd.shortText)}</span></span>`
+        : '';
+      return `
+        <div class="radar-item">
+          <div class="radar-item-top">
+            <span class="radar-plat">
+              <span class="radar-dot" style="background:${dotColor};color:${dotColor}"></span>
+              <span title="${escapeHtml(w.title)}">${escapeHtml(w.title)}</span>
+            </span>
+            <span class="radar-right">
+              ${cdHtml}
+              <span class="radar-badge tone-${tone}">${escapeHtml(w.valueLabel || '')}</span>
+            </span>
+          </div>
+          <div class="radar-meter" aria-hidden="true">
+            <div class="radar-meter-fill tone-${tone}" style="width:${pct}%"></div>
+          </div>
+          <div class="radar-item-meta">
+            ${timeTag ? `<span class="radar-time-tag">${escapeHtml(timeTag)}</span>` : ''}
+            <span class="radar-reason" title="${escapeHtml(reason || timeTag)}">${escapeHtml(reason || '维持常规重置周期观测')}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const signals = [];
+    if (Array.isArray(snap.modelGroups)) {
+      for (const g of snap.modelGroups) {
+        for (const m of g.models || []) signals.push(String(m));
+      }
+    }
+    const sigHtml = signals.length
+      ? `<div class="radar-signals">
+          <div class="radar-sig-head">最新公开信号</div>
+          ${signals.map((line) => {
+            const m = line.match(/^(\d{1,2}\/\d{1,2})\s+(.+)$/);
+            return m
+              ? `<div class="radar-sig-item" title="${escapeHtml(line)}"><span class="radar-sig-date">${escapeHtml(m[1])}</span><span class="radar-sig-text">${escapeHtml(m[2])}</span></div>`
+              : `<div class="radar-sig-item" title="${escapeHtml(line)}"><span class="radar-sig-text">${escapeHtml(line)}</span></div>`;
+          }).join('')}
+        </div>`
+      : '';
+
+    bodyHtml = `<div class="radar-list">${itemsHtml}</div>${sigHtml}`;
+  } else {
+    bodyHtml = `<div class="callout-hint">${escapeHtml(snap?.error || '暂无法拉取新闻信号，稍后将自动重试')}</div>`;
+  }
+
+  return `
+    <article class="card" data-account="${escapeHtml(p.id)}" style="--p-rgb:${pRgb}">
+      <div class="card-head">
+        <div class="card-title-group">
+          ${iconHtml}
+          <span class="provider-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+          ${tags.join('')}
+        </div>
+        <div class="card-right-btns">
+          <button class="mini-refresh ${p.loading ? 'spinning' : ''}" data-action="retry" data-id="${escapeHtml(p.id)}" title="刷新雷达">
+            ${glyph('refresh')}
+          </button>
+        </div>
+      </div>
+      ${bodyHtml}
+    </article>
+  `;
+}
+
 function renderRadarArea() {
   if (!radarViewEl || !btnRadar) return;
   const forecasts = state.providers.filter((p) => p.enabled && p.metricType === 'forecast');
@@ -477,7 +578,7 @@ function renderRadarArea() {
   if (key === radarKey) return;
   radarKey = key;
   radarViewEl.innerHTML = forecasts.length
-    ? forecasts.map(renderCard).join('')
+    ? forecasts.map(renderRadarCard).join('')
     : '<div class="card empty-card"><span>暂无启用的预测雷达插件</span></div>';
 }
 

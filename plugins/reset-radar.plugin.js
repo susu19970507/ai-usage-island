@@ -254,7 +254,7 @@ function nextFridayAfternoonMs(nowMs) {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + delta, 0, 0, 0);
 }
 
-function shortenHeadline(title, maxLen = 36) {
+function shortenHeadline(title, maxLen = 64) {
   const clean = String(title || '').replace(/\s+/g, ' ').trim();
   if (clean.length <= maxLen) return clean;
   const slice = clean.slice(0, maxLen - 1);
@@ -353,7 +353,7 @@ function predictResets({ newsItems = [], incidents = [], nowMs = Date.now(), fee
         if (!majorIncidentMs || inc.createdMs > majorIncidentMs) majorIncidentMs = inc.createdMs;
         highlights.push({
           score: 90 - inc.ageHours * 0.4,
-          label: `${formatMonthDay(inc.createdMs)} ${plat.id === 'openai' ? 'OpenAI' : 'Claude'} 故障: ${shortenHeadline(inc.name, 28)}`,
+          label: `${formatMonthDay(inc.createdMs)} ${plat.id === 'openai' ? 'OpenAI' : 'Claude'} 故障: ${shortenHeadline(inc.name, 52)}`,
         });
       } else if (inc.ageHours <= 72) {
         minorIncidentCount += 1;
