@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "AI Usage Island · Gemini 同步伴侣",
+  "version": "0.1.0",
+  "description": "在真实浏览器登录态下安全同步 Gemini 5 小时与每周额度到本地 AI 用量灵动岛，Cookie 永不离开浏览器。",
+  "permissions": [
+    "alarms",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*",
+    "http://127.0.0.1:41937/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "AI 用量灵动岛 · Gemini 同步",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "128": "icon128.png"
+  }
+}

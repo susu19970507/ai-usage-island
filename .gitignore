@@ -5,3 +5,4 @@ Thumbs.db
 dist/
 out/
 /magpie.local.json
+extensions/gemini-bridge/bridge.local.js

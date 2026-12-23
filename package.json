@@ -30,6 +30,16 @@
       "src/local-tokens.js",
       "src/capture-statusline.js"
     ],
+    "extraResources": [
+      {
+        "from": "extensions/gemini-bridge",
+        "to": "extensions/gemini-bridge",
+        "filter": [
+          "**/*",
+          "!bridge.local.js"
+        ]
+      }
+    ],
     "files": [
       "src/**/*",
       "assets/icon.ico",

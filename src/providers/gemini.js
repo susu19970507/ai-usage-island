@@ -7,6 +7,9 @@ const {
   diagnoseExtractionFailure,
 } = require('./http-utils');
 
+const BRIDGE_FRESH_MS = 60 * 60 * 1000;
+const BRIDGE_STALE_MAX_MS = 6 * 60 * 60 * 1000;
+
 const DOMAIN = 'gemini.google.com';
 const USAGE_PAGE_URL = `https://${DOMAIN}/usage`;
 const QUERY_SIGNATURE = '2/5lDNmBrHIZkSoin7wYb4bP/STTnKMgWgTsrorauoKeg=';
@@ -155,6 +158,31 @@ async function fetchGemini(ctx = {}) {
     source: 'gemini-web',
   };
 
+  // When not testing a manual Cookie override, prefer a fresh snapshot pushed by the
+  // local Chrome/Edge companion extension (injected via scheduler extraCtx).
+  let bridgeSnap = null;
+  if (ctx.cookieOverride === undefined) {
+    if (ctx.bridgeSnapshot !== undefined) {
+      bridgeSnap = ctx.bridgeSnapshot;
+    } else if (typeof ctx.readBridgeSnapshot === 'function') {
+      bridgeSnap = ctx.readBridgeSnapshot();
+    }
+    const capturedMs = bridgeSnap ? Date.parse(bridgeSnap.capturedAt) : NaN;
+    if (bridgeSnap && bridgeSnap.ok && Number.isFinite(capturedMs)) {
+      const ageMs = Date.now() - capturedMs;
+      if (ageMs >= -60_000 && ageMs <= BRIDGE_FRESH_MS) {
+        return {
+          ...base,
+          ok: true,
+          source: 'browser-bridge',
+          plan: bridgeSnap.plan,
+          windows: bridgeSnap.windows,
+          capturedAt: bridgeSnap.capturedAt,
+        };
+      }
+    }
+  }
+
   let rawCookie = null;
   if (ctx.cookieOverride !== undefined) {
     rawCookie = ctx.cookieOverride;
@@ -162,14 +190,36 @@ async function fetchGemini(ctx = {}) {
     rawCookie = ctx.secret.secret;
   }
 
+  const staleBridgeFallback = () => {
+    const capturedMs = bridgeSnap ? Date.parse(bridgeSnap.capturedAt) : NaN;
+    if (bridgeSnap && bridgeSnap.ok && Number.isFinite(capturedMs)) {
+      const ageMs = Date.now() - capturedMs;
+      if (ageMs >= -60_000 && ageMs <= BRIDGE_STALE_MAX_MS) {
+        return {
+          ...base,
+          ok: true,
+          source: 'browser-bridge',
+          plan: bridgeSnap.plan,
+          windows: bridgeSnap.windows,
+          capturedAt: bridgeSnap.capturedAt,
+          stale: true,
+          staleReason: '等待 Chrome/Edge 伴侣扩展同步',
+        };
+      }
+    }
+    return null;
+  };
+
   const cookie = sanitizeCookie(rawCookie);
   if (!cookie) {
+    const fallback = staleBridgeFallback();
+    if (fallback) return fallback;
     return {
       ...base,
       ok: false,
       kind: 'setup',
       error: '尚未配置 Gemini 会话凭证',
-      hint: '点击「配置凭证」在浏览器打开 gemini.google.com/usage 后复制 usage 或 executeQuery 的 cURL',
+      hint: '推荐在 Chrome/Edge 加载伴侣扩展自动同步（免过期）；或点击「配置凭证」复制 cURL',
       action: { type: 'edit-account', label: '配置凭证' },
       docsUrl: USAGE_PAGE_URL,
     };
@@ -246,12 +296,15 @@ async function fetchGemini(ctx = {}) {
     }
   }
 
+  const fallback = staleBridgeFallback();
+  if (fallback) return fallback;
+
   return {
     ...base,
     ok: false,
     kind: 'auth',
     error: 'Gemini 会话凭证已过期',
-    hint: '请点击「更新凭证」，从默认浏览器重新复制一次 usage / executeQuery 的 cURL',
+    hint: '推荐在 Chrome/Edge 加载伴侣扩展（托盘可打开扩展目录）自动保活，或点击「更新凭证」重新复制 cURL',
     action: { type: 'edit-account', label: '更新凭证' },
     docsUrl: USAGE_PAGE_URL,
   };

@@ -103,7 +103,7 @@ npm run autostart:fast:off  # 取消计划任务
 
 | 分类 | 已内置服务 | 展示指标 | 接入方式 |
 |---|---|---|---|
-| **国外 AI Agent / 订阅** | **Codex** / **Gemini** / **Antigravity** | 5 小时 / 每周 / Credits | 本地 OAuth / 浏览器 cURL / 官方 `agy` CLI |
+| **国外 AI Agent / 订阅** | **Codex** / **Gemini** / **Antigravity** | 5 小时 / 每周 / Credits | 本地 OAuth / 浏览器伴侣扩展（`extensions/gemini-bridge`）或 cURL / 官方 `agy` CLI |
 | | **Claude / Claude Code** | 5 小时 / 每周 / Opus & Sonnet | 本地 `~/.claude/.credentials.json` 或浏览器 cURL |
 | | **Cursor** | 套餐额度 / 按量扩展 | 浏览器 cURL / Cookie |
 | | **GitHub Copilot** | Premium 请求 / Chat / 补全 | GitHub Token |

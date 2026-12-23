@@ -46,7 +46,23 @@ const { loadProviders, ensurePluginsDir, USER_PLUGINS_DIR } = require('./provide
 const magpie = require('./magpie');
 const { createLocalReader, detectLocalSources } = require('./local-tokens');
 const { createQuotaHistoryStore } = require('./quota-history');
+const { createGeminiBridgeServer, readBridgeSnapshot } = require('./gemini-bridge');
 const getMagpieUsage = magpie.createReader();
+let geminiBridge = null;
+function resolveExtensionDirs() {
+  const dirs = [];
+  dirs.push(path.join(DATA_DIR, 'extensions', 'gemini-bridge'));
+  dirs.push(path.join(path.dirname(process.execPath), '..', '..', 'extensions', 'gemini-bridge'));
+  if (process.resourcesPath) dirs.push(path.join(process.resourcesPath, 'extensions', 'gemini-bridge'));
+  dirs.push(path.join(__dirname, '..', 'extensions', 'gemini-bridge'));
+  return [...new Set(dirs.map((d) => path.resolve(d)))];
+}
+function getPrimaryExtensionDir() {
+  for (const dir of resolveExtensionDirs()) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  return path.join(__dirname, '..', 'extensions', 'gemini-bridge');
+}
 let quotaHistory = null;
 function getQuotaHistory() {
   if (!quotaHistory) quotaHistory = createQuotaHistoryStore();
@@ -628,6 +644,13 @@ function rebuildTrayMenu() {
     { type: 'separator' },
     { label: '打开插件目录', click: () => shell.openPath(ensurePluginsDir()) },
     { label: '重新加载插件', click: storageHandler(reloadAllPlugins) },
+    { label: '打开 Gemini 伴侣扩展目录', click: () => shell.openPath(getPrimaryExtensionDir()) },
+    {
+      label: '复制伴侣扩展配对令牌',
+      click: () => {
+        if (geminiBridge) clipboard.writeText(geminiBridge.getAuth().token);
+      },
+    },
     ...Array.from(storageWarnings, label => ({ label, enabled: false })),
     { label: '打开配置目录', click: () => shell.openPath(DATA_DIR) },
     { type: 'separator' },
@@ -747,6 +770,20 @@ function startBackgroundServices() {
   }
   if (scheduler && typeof scheduler.start === 'function') scheduler.start();
   magpieLive.start();
+  if (!geminiBridge) {
+    geminiBridge = createGeminiBridgeServer({
+      extensionDirs: resolveExtensionDirs(),
+      onSnapshot: () => {
+        if (!scheduler) return;
+        for (const acc of accounts) {
+          if (acc.enabled && acc.providerId === 'gemini') {
+            scheduler.refreshAccount(acc.id, { manual: true });
+          }
+        }
+      },
+    });
+    geminiBridge.start();
+  }
 }
 
 function hardenWindowNavigation(win) {
@@ -1048,6 +1085,9 @@ if (!gotLock) {
       config,
       fetchFn: proxiedFetch,
       getSecret,
+      extraCtx: {
+        readBridgeSnapshot: () => (geminiBridge ? geminiBridge.readSnapshot() : readBridgeSnapshot()),
+      },
       cache,
       onSaveCache: persistCache,
     });
@@ -1087,6 +1127,7 @@ if (!gotLock) {
     if (dndTimer) clearInterval(dndTimer);
     if (scheduler) scheduler.stop();
     magpieLive.stop();
+    if (geminiBridge) geminiBridge.stop();
     if (quotaHistory) quotaHistory.stop();
     Object.values(localTokenReaders).forEach((reader) => reader.stop());
   });

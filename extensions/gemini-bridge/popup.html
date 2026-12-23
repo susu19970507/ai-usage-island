@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI 用量灵动岛 · Gemini 同步</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 316px;
+      padding: 14px;
+      font: 12px/1.5 "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      background: #0d0f14;
+      color: #f4f6fb;
+    }
+    .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 650; font-size: 13.5px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #8b5cf6; box-shadow: 0 0 8px #8b5cf6; }
+    .dot.ok { background: #52deb3; box-shadow: 0 0 8px #52deb3; }
+    .dot.err { background: #ff7c8e; box-shadow: 0 0 8px #ff7c8e; }
+    .badge { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: #ffffff14; color: #c4c8d6; }
+    .card {
+      background: #ffffff0a; border: 1px solid #ffffff16; border-radius: 12px;
+      padding: 10px 12px; margin-bottom: 10px;
+    }
+    .status { font-size: 12px; color: #d6daea; }
+    .status.ok { color: #52deb3; }
+    .status.err { color: #ffc56c; }
+    .meta { margin-top: 4px; font-size: 11px; color: #9499ad; }
+    .wins { display: flex; gap: 8px; margin-top: 8px; }
+    .win {
+      flex: 1; background: #00000038; border: 1px solid #ffffff10;
+      border-radius: 9px; padding: 6px 8px;
+    }
+    .win-k { font-size: 10.5px; color: #9499ad; }
+    .win-v { font-size: 14px; font-weight: 650; color: #f4f6fb; margin-top: 1px; }
+    .actions { display: flex; gap: 7px; margin-bottom: 10px; }
+    button {
+      border: none; border-radius: 9px; padding: 7px 11px; font: inherit; font-weight: 600;
+      cursor: pointer; transition: opacity .15s, transform .12s;
+    }
+    button:active { transform: scale(.96); }
+    button:disabled { opacity: .55; cursor: default; }
+    .btn-primary { flex: 1; background: #8b5cf6; color: #fff; }
+    .btn-sec { background: #ffffff14; color: #d8dcec; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+    .row:first-child { margin-top: 0; }
+    label { color: #a9aec2; font-size: 11.5px; }
+    select, input[type="password"], input[type="text"] {
+      background: #171a24; border: 1px solid #ffffff1c; color: #f4f6fb;
+      border-radius: 7px; padding: 4px 7px; font: inherit; font-size: 11.5px;
+    }
+    input[type="password"], input[type="text"] { width: 170px; }
+    .note { margin-top: 8px; font-size: 10.5px; color: #84899d; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand"><span class="dot" id="dot"></span>Gemini 同步伴侣</div>
+    <span class="badge" id="pair-badge">检测中</span>
+  </div>
+
+  <div class="card">
+    <div class="status" id="status-text">等待首次同步…</div>
+    <div class="meta" id="status-time">Cookie 仅留在浏览器内，不上传也不保存给外部</div>
+    <div class="wins" id="wins" hidden></div>
+  </div>
+
+  <div class="actions">
+    <button class="btn-primary" id="btn-sync">立即同步到灵动岛</button>
+    <button class="btn-sec" id="btn-open">打开用量页</button>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label for="sel-enabled">后台自动同步</label>
+      <input type="checkbox" id="sel-enabled" checked />
+    </div>
+    <div class="row">
+      <label for="sel-interval">自动同步间隔</label>
+      <select id="sel-interval">
+        <option value="5">每 5 分钟</option>
+        <option value="10" selected>每 10 分钟（推荐）</option>
+        <option value="15">每 15 分钟</option>
+        <option value="30">每 30 分钟</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="sel-slot">Google 账号槽位</label>
+      <select id="sel-slot">
+        <option value="auto">自动检测</option>
+        <option value="0">/u/0（主号）</option>
+        <option value="1">/u/1</option>
+        <option value="2">/u/2</option>
+        <option value="3">/u/3</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="inp-token">手动配对令牌</label>
+      <input type="password" id="inp-token" placeholder="自动配对时留空" />
+    </div>
+  </div>
+
+  <div class="note">仅推送解析后的百分比与重置时间至本机 127.0.0.1，Cookie 由 Chrome/Edge 自身安全保活。</div>
+  <script src="popup.js"></script>
+</body>
+</html>
